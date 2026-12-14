@@ -9,7 +9,6 @@ import com.jarves.mh.model.AgentKind
 import com.jarves.mh.model.DevStack
 import com.jarves.mh.model.Project
 import com.jarves.mh.model.ProjectChat
-import com.jarves.mh.model.ProviderKind
 
 /*
  * Display-only labels for model enums. The English fields on the enums stay as-is
@@ -18,41 +17,12 @@ import com.jarves.mh.model.ProviderKind
  */
 
 @StringRes
-fun ProviderKind.titleRes(): Int = when (this) {
-    ProviderKind.CLAUDE -> R.string.provider_title_claude
-    ProviderKind.ANTHROPIC -> R.string.provider_title_anthropic
-    ProviderKind.LLM_ROUTER -> R.string.provider_title_openrouter
-    ProviderKind.DEEPSEEK -> R.string.provider_title_deepseek
-    ProviderKind.KIMI -> R.string.provider_title_kimi
-    ProviderKind.OPENCODE_ZEN -> R.string.provider_title_opencode
-    ProviderKind.OPENCODE_GO -> R.string.provider_title_opencode_go
-    ProviderKind.NVIDIA_NIM -> R.string.provider_title_nvidia
-    ProviderKind.CUSTOM -> R.string.provider_title_custom
-}
-
-@StringRes
-fun ProviderKind.subtitleRes(): Int = when (this) {
-    ProviderKind.CLAUDE -> R.string.provider_subtitle_claude
-    ProviderKind.ANTHROPIC -> R.string.provider_subtitle_anthropic
-    ProviderKind.LLM_ROUTER -> R.string.provider_subtitle_openrouter
-    ProviderKind.DEEPSEEK -> R.string.provider_subtitle_deepseek
-    ProviderKind.KIMI, ProviderKind.CUSTOM -> R.string.provider_subtitle_anthropic_compatible
-    ProviderKind.OPENCODE_ZEN -> R.string.provider_subtitle_opencode
-    ProviderKind.OPENCODE_GO -> R.string.provider_subtitle_opencode_go
-    ProviderKind.NVIDIA_NIM -> R.string.provider_subtitle_nvidia
-}
-
-@StringRes
 fun AgentKind.titleRes(): Int = when (this) {
-    AgentKind.CLAUDE_CODE -> R.string.agent_title_claude
-    AgentKind.DEEPSEEK_HARNESS -> R.string.agent_title_deepseek
     AgentKind.ANTIGRAVITY -> R.string.agent_title_antigravity
 }
 
 @StringRes
 fun AgentKind.subtitleRes(): Int = when (this) {
-    AgentKind.CLAUDE_CODE -> R.string.agent_subtitle_claude
-    AgentKind.DEEPSEEK_HARNESS -> R.string.agent_subtitle_deepseek
     AgentKind.ANTIGRAVITY -> R.string.agent_subtitle_antigravity
 }
 
@@ -84,8 +54,6 @@ fun DevStack.installsSummaryRes(): Int = when (this) {
 }
 
 // Composable variants (LocalContext is already localized).
-@Composable fun ProviderKind.localizedTitle(): String = stringResource(titleRes())
-@Composable fun ProviderKind.localizedSubtitle(): String = stringResource(subtitleRes())
 @Composable fun AgentKind.localizedTitle(): String = stringResource(titleRes())
 @Composable fun AgentKind.localizedSubtitle(): String = stringResource(subtitleRes())
 @Composable fun DevStack.localizedLabel(): String = stringResource(labelRes())
@@ -93,8 +61,6 @@ fun DevStack.installsSummaryRes(): Int = when (this) {
 @Composable fun DevStack.localizedInstallsSummary(): String = stringResource(installsSummaryRes())
 
 // Context variants for non-Compose code; resolved in the language chosen inside the app.
-fun ProviderKind.localizedTitle(context: Context): String = AppStrings.get(context, titleRes())
-fun ProviderKind.localizedSubtitle(context: Context): String = AppStrings.get(context, subtitleRes())
 fun AgentKind.localizedTitle(context: Context): String = AppStrings.get(context, titleRes())
 fun AgentKind.localizedSubtitle(context: Context): String = AppStrings.get(context, subtitleRes())
 fun DevStack.localizedLabel(context: Context): String = AppStrings.get(context, labelRes())

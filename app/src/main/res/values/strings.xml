@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Mobile Harness</string>
+    <string name="app_name">Antigravity Harness</string>
 
     <!-- Navigation / Bottom Tabs -->
     <string name="tab_projects">Projects</string>
@@ -116,7 +116,7 @@
     <string name="bg_status_granted">Granted</string>
     <string name="bg_step_indicator">STEP %1$d OF %2$d</string>
     <string name="bg_notifications_title">Task notifications</string>
-    <string name="bg_notifications_desc">See live progress and receive an alert when Claude finishes or needs your attention.</string>
+    <string name="bg_notifications_desc">See live progress and receive an alert when Antigravity finishes or needs your attention.</string>
     <string name="bg_notifications_privacy">Only task progress, completion, and error notifications are sent.</string>
     <string name="bg_notifications_allow">Allow notifications</string>
     <string name="bg_notifications_settings">Open notification settings</string>

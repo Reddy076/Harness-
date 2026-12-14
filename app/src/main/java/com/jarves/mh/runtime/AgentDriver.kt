@@ -4,13 +4,10 @@ import com.jarves.mh.model.AgentKind
 
 /** Features exposed by an agent without teaching shared UI about a concrete CLI. */
 enum class AgentCapability {
-    API_KEY,
     ACCOUNT_LOGIN,
-    PROVIDER_PICKER,
     MODEL_PICKER,
     REASONING_EFFORT,
     RESUME,
-    INTERACTIVE_APPROVALS,
 }
 
 interface AgentDriver {
@@ -28,7 +25,7 @@ private class BuiltInAgentDriver(
     override val capabilities: Set<AgentCapability>,
 ) : AgentDriver
 
-/** Single selection point for agent runtimes. Adding an agent does not change existing bridges. */
+/** Single selection point for the Antigravity runtime. */
 class AgentRegistry(drivers: List<AgentDriver>) {
     private val byId = drivers.associateBy { it.kind.stableId }
 
@@ -41,35 +38,8 @@ class AgentRegistry(drivers: List<AgentDriver>) {
         byId[kind.stableId] ?: error("Agent '${kind.stableId}' is not registered")
 
     companion object {
-        fun builtIns(
-            claude: RuntimeBridge,
-            deepSeek: RuntimeBridge,
-            antigravity: RuntimeBridge,
-        ) = AgentRegistry(
+        fun builtIns(antigravity: RuntimeBridge) = AgentRegistry(
             listOf(
-                BuiltInAgentDriver(
-                    AgentKind.CLAUDE_CODE,
-                    claude,
-                    setOf(
-                        AgentCapability.API_KEY,
-                        AgentCapability.ACCOUNT_LOGIN,
-                        AgentCapability.PROVIDER_PICKER,
-                        AgentCapability.MODEL_PICKER,
-                        AgentCapability.RESUME,
-                        AgentCapability.INTERACTIVE_APPROVALS,
-                    ),
-                ),
-                BuiltInAgentDriver(
-                    AgentKind.DEEPSEEK_HARNESS,
-                    deepSeek,
-                    setOf(
-                        AgentCapability.API_KEY,
-                        AgentCapability.PROVIDER_PICKER,
-                        AgentCapability.MODEL_PICKER,
-                        AgentCapability.RESUME,
-                        AgentCapability.INTERACTIVE_APPROVALS,
-                    ),
-                ),
                 BuiltInAgentDriver(
                     AgentKind.ANTIGRAVITY,
                     antigravity,

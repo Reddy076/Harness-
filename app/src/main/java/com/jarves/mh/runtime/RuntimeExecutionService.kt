@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import com.jarves.mh.BuildConfig
 import com.jarves.mh.MainActivity
 import com.jarves.mh.R
 import com.jarves.mh.ui.AppStrings
@@ -144,7 +145,7 @@ class RuntimeExecutionService : Service() {
         acquireWifiLock()
         if (wakeLock?.isHeld == true) return
         wakeLock = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "com.jarves.mh:active-coding-task")
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "${BuildConfig.APPLICATION_ID}:active-coding-task")
             .apply { acquire(MAX_WAKE_LOCK_MS) }
     }
 
@@ -162,7 +163,7 @@ class RuntimeExecutionService : Service() {
             } else {
                 android.net.wifi.WifiManager.WIFI_MODE_FULL
             }
-            wifi?.createWifiLock(mode, "com.jarves.mh:active-coding-task")
+            wifi?.createWifiLock(mode, "${BuildConfig.APPLICATION_ID}:active-coding-task")
                 ?.apply { setReferenceCounted(false); acquire() }
         }.getOrNull()
     }
@@ -182,12 +183,12 @@ class RuntimeExecutionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        const val ACTION_START = "com.jarves.mh.START_RUNTIME"
-        const val ACTION_STOP = "com.jarves.mh.STOP_RUNTIME"
-        const val ACTION_PROGRESS = "com.jarves.mh.PROGRESS_RUNTIME"
-        const val ACTION_COMPLETE = "com.jarves.mh.COMPLETE_RUNTIME"
-        const val ACTION_FAILED = "com.jarves.mh.FAIL_RUNTIME"
-        const val ACTION_CANCELLED = "com.jarves.mh.CANCEL_RUNTIME"
+        val ACTION_START = "${BuildConfig.APPLICATION_ID}.START_RUNTIME"
+        val ACTION_STOP = "${BuildConfig.APPLICATION_ID}.STOP_RUNTIME"
+        val ACTION_PROGRESS = "${BuildConfig.APPLICATION_ID}.PROGRESS_RUNTIME"
+        val ACTION_COMPLETE = "${BuildConfig.APPLICATION_ID}.COMPLETE_RUNTIME"
+        val ACTION_FAILED = "${BuildConfig.APPLICATION_ID}.FAIL_RUNTIME"
+        val ACTION_CANCELLED = "${BuildConfig.APPLICATION_ID}.CANCEL_RUNTIME"
         const val EXTRA_PROJECT_NAME = "project_name"
         const val EXTRA_DETAIL = "detail"
         const val EXTRA_TITLE = "title"

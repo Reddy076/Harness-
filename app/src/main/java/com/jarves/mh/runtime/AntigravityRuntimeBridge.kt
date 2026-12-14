@@ -7,7 +7,6 @@ import com.jarves.mh.ui.AppStrings
 import com.jarves.mh.model.ChatMessage
 import com.jarves.mh.model.ChangeItem
 import com.jarves.mh.model.ProjectKind
-import com.jarves.mh.model.ProviderProfile
 import com.jarves.mh.model.RuntimeEvent
 import com.jarves.mh.model.ToolRequest
 import java.io.File
@@ -102,6 +101,9 @@ private fun antigravityToolDisplayName(name: String): String = when (name.lowerc
     "grep_search", "search_files" -> "Search"
     "schedule" -> "Wait"
     "manage_task" -> "Manage task"
+    "ask_question" -> "Question"
+    "invoke_subagent" -> "Subagent"
+    "search_web" -> "Web search"
     else -> name.replace('_', ' ').replaceFirstChar { it.uppercase() }
 }
 
@@ -118,6 +120,8 @@ private fun antigravityToolDetail(step: JSONObject, rawName: String): String {
         "grep_search", "search_files" -> listOf("Query", "Pattern", "query", "pattern")
         "schedule" -> listOf("Prompt", "DurationSeconds")
         "manage_task" -> listOf("Action", "TaskId")
+        "invoke_subagent" -> listOf("Role", "TypeName", "Prompt")
+        "search_web" -> listOf("query", "domain")
         else -> emptyList()
     }
     preferredKeys.forEach { key ->
@@ -175,12 +179,19 @@ private suspend fun stopAfterTerminalResult(process: Process) {
     }
 }
 
+internal data class AntigravityCliOutput(
+    val exitCode: Int,
+    val output: String,
+    val error: String? = null,
+)
+
 class AntigravityRuntimeBridge(
     private val context: Context,
     private val model: () -> String,
     private val effort: () -> String,
     private val conversationId: (String) -> String?,
     private val saveConversationId: (String, String) -> Unit,
+    private val mode: () -> String = { "default" },
 ) : RuntimeBridge {
     private val installer = RuntimeInstaller(context)
     private val checkpoints = WorkspaceCheckpoints(context.filesDir, context)
@@ -316,7 +327,6 @@ class AntigravityRuntimeBridge(
         projectKind: ProjectKind,
         prompt: String,
         conversationHistory: List<ChatMessage>,
-        provider: ProviderProfile,
         selectedSkill: String?,
     ): String = withContext(Dispatchers.IO + NonCancellable) {
         val sessionId = UUID.randomUUID().toString()
@@ -350,7 +360,7 @@ class AntigravityRuntimeBridge(
             skillSession = AgentSkillSession.prepare(context, installed, com.jarves.mh.model.AgentKind.ANTIGRAVITY,
                 projectId, workspace, guestWorkspace, selectedSkill)
             val selectedPrompt = skillSession?.prompt(prompt, selectedSkill) ?: prompt
-            val command = antigravityCommand(model(), effort(), conversationId(projectId))
+            val command = antigravityCommand(model(), effort(), conversationId(projectId), mode())
             val process = installer.process(
                 installed.proot,
                 installed.rootfs,
@@ -500,6 +510,111 @@ class AntigravityRuntimeBridge(
         taskStartedAtElapsedRealtime = 0L
         RuntimeTaskController.stopAction = null
         sessionId
+    }
+
+    /** Runs a quick non-interactive agy subcommand (e.g., `usage --json`, `changelog`) in PRoot. */
+    internal suspend fun runCliSubcommand(
+        args: List<String>,
+        projectId: String? = null,
+        projectSlug: String? = null,
+        timeoutMillis: Long = 20_000L,
+    ): AntigravityCliOutput = withContext(Dispatchers.IO) {
+        if (!installer.isAgentInstalled(com.jarves.mh.model.AgentKind.ANTIGRAVITY)) {
+            return@withContext AntigravityCliOutput(127, "", "Antigravity CLI is not installed.")
+        }
+        val installed = installer.installedRuntime()
+        val workspace = projectId?.let { checkpoints.ensureWorkspace(it) }
+            ?: File(context.filesDir, "workspaces/agy-cli").apply { mkdirs() }
+        val resolvedSlug = projectSlug?.takeIf(String::isNotBlank) ?: activeProjectSlug.takeIf(String::isNotBlank)
+        val guestWorkspace = resolvedSlug?.let { "/workspace/$it" } ?: "/workspace/agy-cli"
+        val outputFile = File(context.cacheDir, "agy-cli-${System.nanoTime()}.log")
+        val process = installer.process(
+            installed.proot,
+            installed.rootfs,
+            workspace,
+            emptyMap(),
+            listOf(RuntimeInstaller.AGY_GUEST_PATH) + args,
+            guestWorkspacePath = guestWorkspace,
+            emulateHardLinks = false,
+            outputFile = outputFile,
+        )
+        try {
+            withTimeout(timeoutMillis) {
+                var offset = 0L
+                val collected = StringBuilder()
+                while (process.isAlive || outputFile.length() > offset) {
+                    val available = outputFile.length() - offset
+                    if (available <= 0) {
+                        delay(50)
+                        continue
+                    }
+                    val bytes = ByteArray(minOf(available, 16L * 1024).toInt())
+                    val count = RandomAccessFile(outputFile, "r").use { file ->
+                        file.seek(offset)
+                        file.read(bytes)
+                    }
+                    if (count > 0) {
+                        offset += count
+                        collected.append(bytes.decodeToString(0, count))
+                    }
+                }
+                val exit = process.waitFor()
+                AntigravityCliOutput(exit, collected.toString().trim())
+            }
+        } catch (e: TimeoutCancellationException) {
+            runCatching { process.destroyForcibly() }
+            AntigravityCliOutput(124, "", "Command timed out: agy ${args.joinToString(" ")}")
+        } catch (e: Throwable) {
+            runCatching { process.destroyForcibly() }
+            AntigravityCliOutput(1, "", e.message ?: "Failed to run agy")
+        } finally {
+            runCatching { process.destroy() }
+            runCatching { if (process.isAlive) process.destroyForcibly() }
+            runCatching { outputFile.delete() }
+        }
+    }
+
+    /** Opens an interactive `agy` PTY session inside PRoot for live TUI slash commands. */
+    internal suspend fun startInteractivePty(
+        projectId: String,
+        projectSlug: String,
+        ptyRows: Int = 36,
+        ptyColumns: Int = 90,
+        resumeConversation: Boolean = true,
+    ): NativeSpawnProcess = withContext(Dispatchers.IO) {
+        if (!installer.isAgentInstalled(com.jarves.mh.model.AgentKind.ANTIGRAVITY)) {
+            throw IllegalStateException("Antigravity CLI is not installed.")
+        }
+        val installed = installer.installedRuntime()
+        val workspace = checkpoints.ensureWorkspace(projectId)
+        val guestWorkspace = "/workspace/$projectSlug"
+        val outputFile = File(context.cacheDir, "agy-tui-${System.nanoTime()}.log")
+        val existingConversation = if (resumeConversation) conversationId(projectId) else null
+        val command = antigravityInteractiveCommand(
+            model = model(),
+            effort = effort(),
+            conversationId = existingConversation,
+            mode = mode(),
+        )
+        val process = installer.process(
+            installed.proot,
+            installed.rootfs,
+            workspace,
+            mapOf(
+                "TERM" to "xterm-256color",
+                "COLORTERM" to "truecolor",
+                "COLUMNS" to ptyColumns.toString(),
+                "LINES" to ptyRows.toString(),
+            ),
+            command,
+            guestWorkspacePath = guestWorkspace,
+            emulateHardLinks = false,
+            outputFile = outputFile,
+            pseudoTerminal = true,
+            ptyRows = ptyRows,
+            ptyColumns = ptyColumns,
+        )
+        process as? NativeSpawnProcess ?: error("Unsupported interactive Antigravity PTY process")
     }
 
     override suspend fun respondToApproval(request: ToolRequest, approved: Boolean) {
@@ -747,7 +862,14 @@ private val ANTIGRAVITY_NETWORK_ERRORS = listOf(
 
 private class AntigravitySessionException(message: String) : IllegalStateException(message)
 
-internal fun antigravityCommand(model: String, effort: String, conversationId: String?): List<String> = buildList {
+internal val ANTIGRAVITY_MODES = listOf("default", "accept-edits", "plan", "auto")
+
+internal fun antigravityCommand(
+    model: String,
+    effort: String,
+    conversationId: String?,
+    mode: String = "default",
+): List<String> = buildList {
     add(RuntimeInstaller.AGY_GUEST_PATH)
     addAll(listOf("--input-format", "stream-json"))
     addAll(listOf("--output-format", "stream-json"))
@@ -755,6 +877,25 @@ internal fun antigravityCommand(model: String, effort: String, conversationId: S
     // This is intentionally explicit and covered by tests. Antigravity tool calls
     // do not pass through PocketDev approval dialogs while this mode is enabled.
     add("--dangerously-skip-permissions")
+    if (mode in setOf("accept-edits", "plan", "auto")) {
+        addAll(listOf("--mode", mode))
+    }
+    addAntigravitySelection(model, effort)
+    conversationId?.takeIf(String::isNotBlank)?.let {
+        addAll(listOf("--conversation", it))
+    } ?: add("--new-project")
+}
+
+internal fun antigravityInteractiveCommand(
+    model: String,
+    effort: String,
+    conversationId: String?,
+    mode: String = "default",
+): List<String> = buildList {
+    add(RuntimeInstaller.AGY_GUEST_PATH)
+    if (mode in setOf("accept-edits", "plan", "auto")) {
+        addAll(listOf("--mode", mode))
+    }
     addAntigravitySelection(model, effort)
     conversationId?.takeIf(String::isNotBlank)?.let {
         addAll(listOf("--conversation", it))
@@ -776,21 +917,50 @@ private fun MutableList<String>.addAntigravitySelection(model: String, effort: S
     }
 }
 
-internal fun antigravityWorkspacePrompt(projectSlug: String, prompt: String): String = """
-    <pocketdev_workspace>
-    The active project workspace is /workspace/$projectSlug. Create, edit, read, run, and build project files only inside this directory. Do not create project output under ~/.gemini/antigravity-cli/scratch or any other scratch directory.
+private val NO_WORKSPACE_WRAP_SLASH_COMMANDS = setOf(
+    "/compact",
+    "/btw",
+    "/fast",
+    "/antigravity-guide",
+    "/agy-customizations",
+    "/changelog",
+    "/clear",
+    "/new",
+    "/help",
+    "/usage",
+    "/quota",
+    "/context",
+    "/cost",
+    "/status",
+)
 
-    For Android projects, never use plain `gradle build` or start a Gradle daemon. Build only the debug APK. First check whether `app/build/outputs/apk/debug/` already contains an APK.
-    - For a first build with no existing debug APK, allow dependency resolution and use:
-      `timeout 15m gradle -Dorg.gradle.jvmargs= --no-daemon --max-workers=2 --init-script /root/.gradle/init.d/pocketdev-android.gradle -Pandroid.aapt2FromMavenOverride=/root/android-sdk/build-tools/35.0.0/aapt2 assembleDebug --console=plain --stacktrace`
-    - For a later build with an existing debug APK, prefer the cached fast path:
-      `timeout 5m gradle -Dorg.gradle.jvmargs= --no-daemon --max-workers=2 --offline --init-script /root/.gradle/init.d/pocketdev-android.gradle -Pandroid.aapt2FromMavenOverride=/root/android-sdk/build-tools/35.0.0/aapt2 assembleDebug --console=plain --stacktrace`
-    PocketDev bundles the standard Android dependencies locally. If and only if the cached build finishes with a clear missing-cached-dependency error, retry once online with `timeout 15m`, removing only `--offline` and retaining all other flags. Do not retry a timed-out or resource-failed build unchanged.
-    Antigravity does not stream output from a foreground shell command until that command exits. Start the optimized Android build with `run_command` normally; do not use `nohup`, shell backgrounding, or a detached process because those processes do not survive PocketDev's proot command boundary. If Antigravity moves the command into a managed task, immediately use `manage_task` to check its status and obtain its log path. Poll that managed task and tail its log with short commands about every 10 seconds so the user receives progress, then read the final output and exit status. Never wait silently on a long foreground command.
-    </pocketdev_workspace>
+internal fun antigravityWorkspacePrompt(projectSlug: String, prompt: String): String {
+    val workspaceBlock = """
+        <pocketdev_workspace>
+        The active project workspace is /workspace/$projectSlug. Create, edit, read, run, and build project files only inside this directory. Do not create project output under ~/.gemini/antigravity-cli/scratch or any other scratch directory.
 
-    $prompt
-""".trimIndent()
+        For Android projects, never use plain `gradle build` or start a Gradle daemon. Build only the debug APK. First check whether `app/build/outputs/apk/debug/` already contains an APK.
+        - For a first build with no existing debug APK, allow dependency resolution and use:
+          `timeout 15m gradle -Dorg.gradle.jvmargs= --no-daemon --max-workers=2 --init-script /root/.gradle/init.d/pocketdev-android.gradle -Pandroid.aapt2FromMavenOverride=/root/android-sdk/build-tools/35.0.0/aapt2 assembleDebug --console=plain --stacktrace`
+        - For a later build with an existing debug APK, prefer the cached fast path:
+          `timeout 5m gradle -Dorg.gradle.jvmargs= --no-daemon --max-workers=2 --offline --init-script /root/.gradle/init.d/pocketdev-android.gradle -Pandroid.aapt2FromMavenOverride=/root/android-sdk/build-tools/35.0.0/aapt2 assembleDebug --console=plain --stacktrace`
+        PocketDev bundles the standard Android dependencies locally. If and only if the cached build finishes with a clear missing-cached-dependency error, retry once online with `timeout 15m`, removing only `--offline` and retaining all other flags. Do not retry a timed-out or resource-failed build unchanged.
+        Antigravity does not stream output from a foreground shell command until that command exits. Start the optimized Android build with `run_command` normally; do not use `nohup`, shell backgrounding, or a detached process because those processes do not survive PocketDev's proot command boundary. If Antigravity moves the command into a managed task, immediately use `manage_task` to check its status and obtain its log path. Poll that managed task and tail its log with short commands about every 10 seconds so the user receives progress, then read the final output and exit status. Never wait silently on a long foreground command.
+        </pocketdev_workspace>
+    """.trimIndent()
+
+    val trimmed = prompt.trim()
+    if (!trimmed.startsWith("/")) {
+        return "$workspaceBlock\n\n$prompt"
+    }
+    val commandToken = trimmed.substringBefore(' ').substringBefore('\n').lowercase()
+    if (commandToken in NO_WORKSPACE_WRAP_SLASH_COMMANDS) {
+        return trimmed
+    }
+    // Keep leading `/slash-command` first so `agy` still parses the slash directive
+    // before reading workspace rules.
+    return "$trimmed\n\n$workspaceBlock"
+}
 
 internal fun antigravityGradleProgress(command: String, elapsedMillis: Long): String {
     val elapsedSeconds = (elapsedMillis.coerceAtLeast(0L) / 1_000L)

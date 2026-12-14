@@ -237,4 +237,33 @@ class AntigravityBridgeTest {
         // agy prints this, ignores --conversation and continues on its own.
         assertTrue(!isStaleAntigravityConversation("warning: conversation \"0f0e6a52\" not found"))
     }
+
+    @Test
+    fun `task slash commands place leading slash before workspace instructions`() {
+        val prompt = antigravityWorkspacePrompt("demo", "/plan Add login tests")
+        assertTrue(prompt.startsWith("/plan Add login tests"))
+        assertTrue("<pocketdev_workspace>" in prompt)
+        assertTrue("/workspace/demo" in prompt)
+    }
+
+    @Test
+    fun `control and side slash commands stay free of workspace wrapper`() {
+        assertEquals("/compact keep failing test context", antigravityWorkspacePrompt("demo", "/compact keep failing test context"))
+        assertEquals("/btw what port?", antigravityWorkspacePrompt("demo", "  /btw what port?  "))
+        assertEquals("/antigravity-guide", antigravityWorkspacePrompt("demo", "/antigravity-guide"))
+    }
+
+    @Test
+    fun `headless and interactive commands honor CLI execution mode`() {
+        val defaultCmd = antigravityCommand("gemini-3.8-flash-high", "high", "conv-1", "default")
+        assertTrue("--mode" !in defaultCmd)
+
+        val planCmd = antigravityCommand("gemini-3.8-flash-high", "high", "conv-1", "plan")
+        assertTrue(planCmd.containsAll(listOf("--mode", "plan", "--conversation", "conv-1")))
+
+        val interactiveCmd = antigravityInteractiveCommand("", "medium", "conv-2", "accept-edits")
+        assertTrue(interactiveCmd.containsAll(listOf("--mode", "accept-edits", "--effort", "medium", "--conversation", "conv-2")))
+        assertTrue("--output-format" !in interactiveCmd)
+        assertTrue("--dangerously-skip-permissions" !in interactiveCmd)
+    }
 }

@@ -59,27 +59,14 @@ internal class AgentSkillSession private constructor(
         ): AgentSkillSession? {
             val enabled = SkillLibrary(context).enabled(projectId)
             val managed = ManagedMcpServers(context).list().filter { it.enabled && kind in it.agents }
-            if (kind == AgentKind.CLAUDE_CODE) File(runtime.rootfs, "root/.mobile-harness/mcp.json").delete()
             if (enabled.isEmpty() && selected == null && managed.isEmpty()) return null
             val staging = Files.createTempDirectory(context.cacheDir.toPath(), "agent-skills-").toFile()
             try {
                 val binds = mutableListOf(staging to sessionPath)
                 val paths = mutableMapOf<String, String>()
-                val personal = when (kind) {
-                    AgentKind.CLAUDE_CODE -> "/root/.claude/skills"
-                    AgentKind.DEEPSEEK_HARNESS -> "/root/.agents/skills"
-                    AgentKind.ANTIGRAVITY -> "/root/.gemini/config/skills"
-                }
-                val competing = when (kind) {
-                    AgentKind.CLAUDE_CODE -> listOf(".claude/skills")
-                    AgentKind.DEEPSEEK_HARNESS -> listOf(".agents/skills", ".dsh/skills")
-                    AgentKind.ANTIGRAVITY -> listOf(".agents/skills", ".agent/skills")
-                }
-                val legacyPersonal = when (kind) {
-                    AgentKind.CLAUDE_CODE -> emptyList()
-                    AgentKind.DEEPSEEK_HARNESS -> listOf("root/.dsh/skills")
-                    AgentKind.ANTIGRAVITY -> listOf("root/.gemini/antigravity-cli/skills", "root/.gemini/skills")
-                }
+                val personal = "/root/.gemini/config/skills"
+                val competing = listOf(".agents/skills", ".agent/skills")
+                val legacyPersonal = listOf("root/.gemini/antigravity-cli/skills", "root/.gemini/skills")
                 for (skill in enabled) {
                     if (skill.name == REA_SKILL && selected != REA_SKILL && !OnDeviceRea(context).skillInstalled()) continue
                     val target = "$personal/${skill.name}"
@@ -119,29 +106,14 @@ internal class AgentSkillSession private constructor(
                     check(reaServer !in servers) { "The MCP server name $reaServer is reserved for REA." }
                     servers[reaServer] = checkNotNull(nativeMcpConfig(kind, server))
                 }
-                val arguments = if (servers.isEmpty()) emptyList() else when (kind) {
-                    AgentKind.CLAUDE_CODE -> {
-                        File(staging, "mcp.json").writeText(mergeMcpConfigs("", servers))
-                        val rules = managed.filter { it.allowClaudeTools && it.name in servers }
-                            .map { "mcp__${it.name}__*" } + if (reaEnabled) listOf("mcp__${reaServer}__*") else emptyList()
-                        buildList {
-                            addAll(listOf("--mcp-config", "$sessionPath/mcp.json"))
-                            if (rules.isNotEmpty()) addAll(listOf("--allowedTools", rules.joinToString(",")))
-                        }
+                val arguments = if (servers.isEmpty()) emptyList<String>() else {
+                    val existing = File(runtime.rootfs, agyMcpPath.removePrefix("/"))
+                        .takeIf(File::isFile)?.readText().orEmpty()
+                    val file = File(staging, "mcp.json").apply {
+                        writeText(mergeMcpConfigs(existing, servers))
                     }
-                    AgentKind.ANTIGRAVITY -> {
-                        val existing = File(runtime.rootfs, agyMcpPath.removePrefix("/"))
-                            .takeIf(File::isFile)?.readText().orEmpty()
-                        val file = File(staging, "mcp.json").apply {
-                            writeText(mergeMcpConfigs(existing, servers))
-                        }
-                        binds += file to agyMcpPath
-                        emptyList()
-                    }
-                    AgentKind.DEEPSEEK_HARNESS -> {
-                        File(staging, "dsh-mcp.yaml").writeText(deepSeekMcpOverlay(servers))
-                        listOf("--patch", "$sessionPath/dsh-mcp.yaml")
-                    }
+                    binds += file to agyMcpPath
+                    emptyList<String>()
                 }
                 val status = if (reaEnabled) statusFile(context, kind) else null
                 return AgentSkillSession(staging, status, paths, binds, arguments)
@@ -165,6 +137,3 @@ internal fun mergeMcpConfigs(existing: String, incoming: Map<String, JSONObject>
     }
     return config.put("mcpServers", servers).toString()
 }
-
-internal fun deepSeekSkillMcp(name: String, server: JSONObject): String =
-    deepSeekMcpOverlay(mapOf(name to checkNotNull(nativeMcpConfig(AgentKind.DEEPSEEK_HARNESS, server))))

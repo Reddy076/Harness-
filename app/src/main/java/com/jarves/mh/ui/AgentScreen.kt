@@ -97,28 +97,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.annotation.StringRes
 import com.jarves.mh.R
-import com.jarves.mh.data.ApiKeyInfo
 import com.jarves.mh.model.AgentKind
-import com.jarves.mh.model.DSH_PROTOCOL_PROVIDERS
-import com.jarves.mh.model.ProviderKind
-import com.jarves.mh.model.ProviderProfile
-import com.jarves.mh.model.defaultDshApiForProvider
-import com.jarves.mh.model.inferredDshApiForUrl
-import com.jarves.mh.model.providersForAgent
-import com.jarves.mh.network.ConnectionValidation
-import com.jarves.mh.network.DiscoveredModel
-import com.jarves.mh.network.ModelDiscoveryResult
 import com.jarves.mh.runtime.AntigravityAuthStatus
 import com.jarves.mh.ui.theme.PocketBlue
 import com.jarves.mh.ui.theme.PocketOrange
 import kotlinx.coroutines.launch
-
-private data class KeyConnectionStatus(
-    val message: String,
-    val successful: Boolean? = null,
-    val providerMessage: String? = null,
-    val label: String = if (successful == true) "Verified" else "Failed",
-)
 
 @Composable
 private fun localizeAgentInstallMessage(message: String): String {
@@ -206,16 +189,7 @@ internal fun formatAntigravityModelTier(id: String): String {
 @Composable
 fun AgentScreen(
     state: AppUiState,
-    onSaveProvider: (ProviderProfile, String) -> Unit,
-    onDiscoverModels: suspend (ProviderProfile, String) -> ModelDiscoveryResult,
-    onValidateProvider: suspend (ProviderProfile, String, List<DiscoveredModel>) -> ConnectionValidation,
     onPing: () -> Unit,
-    getSavedApiKey: (ProviderKind) -> String,
-    getSavedApiKeys: (ProviderKind) -> List<ApiKeyInfo>,
-    onAddApiKey: (ProviderKind, String, String) -> List<ApiKeyInfo>,
-    onActivateApiKey: (ProviderKind, String) -> List<ApiKeyInfo>,
-    onRemoveApiKey: (ProviderKind, String) -> List<ApiKeyInfo>,
-    onSelectAgent: (AgentKind) -> Unit = {},
     onInstallAgent: (AgentKind) -> Unit = {},
     onCheckAgentUpdates: () -> Unit = {},
     onUpdateAgent: (AgentKind) -> Unit = {},
@@ -225,65 +199,19 @@ fun AgentScreen(
     onRefreshAntigravityModels: () -> Unit = {},
     onSetAntigravityModel: (String) -> Unit = {},
     onSetAntigravityEffort: (String) -> Unit = {},
+    onSetAntigravityMode: (String) -> Unit = {},
     onOpenMcpServers: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var selectedKind by rememberSaveable(state.provider.kind) { mutableStateOf(state.provider.kind) }
-    val selectedProviderTitle = stringResource(selectedKind.titleRes())
-    val selectedProviderVerifiedMessage = stringResource(
-        R.string.agent_connection_verified,
-        selectedProviderTitle,
-    )
-    val verifiedStatusLabel = stringResource(R.string.agent_status_verified)
-    var baseUrl by rememberSaveable(state.provider.baseUrl) { mutableStateOf(state.provider.baseUrl) }
-    var model by rememberSaveable(state.provider.model) { mutableStateOf(state.provider.model) }
-    var dshApi by rememberSaveable(state.provider.dshApi) { mutableStateOf(state.provider.dshApi) }
-    var openRouterProviderOrder by rememberSaveable(state.provider.openRouterProviderOrder) {
-        mutableStateOf(state.provider.openRouterProviderOrder)
-    }
-    var openRouterAllowFallbacks by rememberSaveable(state.provider.openRouterAllowFallbacks) {
-        mutableStateOf(state.provider.openRouterAllowFallbacks)
-    }
-    var customHeaders by remember(state.provider.customHeaders) { mutableStateOf(state.provider.customHeaders) }
-    var apiKey by rememberSaveable(selectedKind) { mutableStateOf(getSavedApiKey(selectedKind)) }
-    var savedKeys by remember(selectedKind, state.activeApiKeyName) {
-        mutableStateOf(getSavedApiKeys(selectedKind))
-    }
-    var newKeyName by rememberSaveable(selectedKind) { mutableStateOf("") }
-    var newApiKey by rememberSaveable(selectedKind) { mutableStateOf("") }
-    var newKeyVisible by rememberSaveable(selectedKind, savedKeys.isEmpty()) { mutableStateOf(savedKeys.isEmpty()) }
-    var models by remember(selectedKind, baseUrl) { mutableStateOf(emptyList<DiscoveredModel>()) }
-    var modelSearch by rememberSaveable(selectedKind) { mutableStateOf("") }
-    var showModels by rememberSaveable { mutableStateOf(false) }
-    var isDiscovering by remember { mutableStateOf(false) }
-    var isValidating by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf<String?>(null) }
-    var statusOk by remember { mutableStateOf(false) }
-    var statusProviderMessage by remember { mutableStateOf<String?>(null) }
-    var keyConnectionStatuses by remember(selectedKind) {
-        mutableStateOf<Map<String, KeyConnectionStatus>>(emptyMap())
-    }
     // Antigravity model sheet state
     var showAntigravityModelSheet by rememberSaveable { mutableStateOf(false) }
     var antigravitySearch by rememberSaveable { mutableStateOf("") }
     var antigravityCode by rememberSaveable { mutableStateOf("") }
-    var viewedAgent by rememberSaveable { mutableStateOf(state.agentKind) }
-
-    val orderedAgents = remember(state.primaryAgentKind) {
-        listOf(state.primaryAgentKind) + AgentKind.entries.filterNot { it == state.primaryAgentKind }
-    }
+    val viewedAgent = AgentKind.ANTIGRAVITY
     val viewedAgentInstalled = state.installedAgentVersions.containsKey(viewedAgent)
 
-    val providerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val antigravitySheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    val filteredModels = remember(models, modelSearch) {
-        val q = modelSearch.trim()
-        if (q.isBlank()) models else models.filter {
-            it.id.contains(q, true) || it.displayName.contains(q, true)
-        }
-    }
 
     val antigravityModelList = remember(state.antigravityModels) {
         if (state.antigravityModels.isNotEmpty()) state.antigravityModels
@@ -309,82 +237,16 @@ fun AgentScreen(
         }
     }
 
-    fun discoverModels() {
-        val effectiveKey = apiKey.trim().ifBlank { newApiKey.trim() }
-        val supportsPublicDiscovery = selectedKind == ProviderKind.LLM_ROUTER ||
-            selectedKind == ProviderKind.OPENCODE_ZEN ||
-            selectedKind == ProviderKind.OPENCODE_GO ||
-            selectedKind == ProviderKind.CUSTOM // self-hosted servers often need no key
-        if (effectiveKey.isBlank() && !supportsPublicDiscovery) {
-            status = context.getString(R.string.st_discover_need_key)
-            statusOk = false
-            statusProviderMessage = null
-            newKeyVisible = true
-            showModels = true
-            return
-        }
-        scope.launch {
-            isDiscovering = true
-            status = context.getString(R.string.st_discovering_models_from, context.getString(selectedKind.titleRes()))
-            statusOk = true
-            statusProviderMessage = null
-            val kind = selectedKind
-            val url = if (kind.fixedBaseUrl) kind.defaultBaseUrl else baseUrl.trim()
-            val profile = ProviderProfile(
-                kind,
-                url,
-                model.trim(),
-                dshApi = dshApi,
-                openRouterProviderOrder = openRouterProviderOrder,
-                openRouterAllowFallbacks = openRouterAllowFallbacks,
-                customHeaders = customHeaders,
-            )
-            when (val result = onDiscoverModels(profile, effectiveKey)) {
-                is ModelDiscoveryResult.Success -> {
-                    models = result.models
-                    if (apiKey.isBlank() && newApiKey.isNotBlank()) {
-                        val keyName = newKeyName.trim().ifBlank { context.getString(R.string.st_key_default_name, context.getString(kind.titleRes())) }
-                        savedKeys = onAddApiKey(kind, keyName, newApiKey.trim())
-                        apiKey = getSavedApiKey(kind)
-                        newKeyName = ""
-                        newApiKey = ""
-                        newKeyVisible = false
-                    }
-                    status = context.getString(R.string.st_discovered_models_from, result.models.size, context.getString(selectedKind.titleRes()))
-                    statusOk = true
-                    statusProviderMessage = null
-                    showModels = true
-                }
-                is ModelDiscoveryResult.Failure -> {
-                    status = result.message
-                    statusOk = false
-                    statusProviderMessage = result.providerMessage
-                }
-            }
-            isDiscovering = false
-        }
-    }
-
     // ── Live connection status calculations ──
-    val isAntigravity = state.agentKind == AgentKind.ANTIGRAVITY
-    val antigravityTesting = isAntigravity && state.apiPingStatus == ApiPingStatus.PINGING
-    val antigravityHelloFailed = isAntigravity && state.apiPingStatus == ApiPingStatus.FAILED
-    val pillLoading = antigravityTesting || (!isAntigravity && state.apiPingStatus == ApiPingStatus.PINGING)
+    val antigravityTesting = state.apiPingStatus == ApiPingStatus.PINGING
+    val antigravityHelloFailed = state.apiPingStatus == ApiPingStatus.FAILED
+    val pillLoading = antigravityTesting
 
-    val (dot, label, pillBg) = if (isAntigravity) {
-        when {
-            antigravityTesting -> Triple(PocketOrange, stringResource(R.string.agent_status_testing), PocketOrange.copy(alpha = 0.13f))
-            state.antigravityAuth.status != AntigravityAuthStatus.SIGNED_IN || antigravityHelloFailed ->
-                Triple(MaterialTheme.colorScheme.error, stringResource(R.string.agent_status_attention), MaterialTheme.colorScheme.error.copy(alpha = 0.12f))
-            else -> Triple(Color(0xFF58C9A3), stringResource(R.string.agent_status_online), Color(0xFF58C9A3).copy(alpha = 0.13f))
-        }
-    } else {
-        when (state.apiPingStatus) {
-            ApiPingStatus.OK -> Triple(Color(0xFF58C9A3), stringResource(R.string.agent_status_online), Color(0xFF58C9A3).copy(alpha = 0.13f))
-            ApiPingStatus.FAILED -> Triple(MaterialTheme.colorScheme.error, stringResource(R.string.agent_status_attention), MaterialTheme.colorScheme.error.copy(alpha = 0.12f))
-            ApiPingStatus.PINGING -> Triple(PocketOrange, stringResource(R.string.agent_status_testing), PocketOrange.copy(alpha = 0.13f))
-            ApiPingStatus.IDLE -> Triple(MaterialTheme.colorScheme.onSurfaceVariant, stringResource(R.string.agent_status_not_tested), MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-        }
+    val (dot, label, pillBg) = when {
+        antigravityTesting -> Triple(PocketOrange, stringResource(R.string.agent_status_testing), PocketOrange.copy(alpha = 0.13f))
+        state.antigravityAuth.status != AntigravityAuthStatus.SIGNED_IN || antigravityHelloFailed ->
+            Triple(MaterialTheme.colorScheme.error, stringResource(R.string.agent_status_attention), MaterialTheme.colorScheme.error.copy(alpha = 0.12f))
+        else -> Triple(Color(0xFF58C9A3), stringResource(R.string.agent_status_online), Color(0xFF58C9A3).copy(alpha = 0.13f))
     }
 
     // ── Antigravity Model Modal Bottom Sheet ──
@@ -498,302 +360,6 @@ fun AgentScreen(
         }
     }
 
-    // ── Provider Models Modal Bottom Sheet ──
-    if (showModels) {
-        ModalBottomSheet(
-            onDismissRequest = { showModels = false },
-            sheetState = providerSheetState,
-            containerColor = MaterialTheme.colorScheme.surface,
-        ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.82f)
-                    .padding(horizontal = 20.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.provider_available_models), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text(
-                            if (models.isEmpty()) selectedKind.localizedTitle() else stringResource(R.string.st_models_filtered_count, filteredModels.size, models.size),
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(onClick = ::discoverModels, enabled = !isDiscovering) {
-                        if (isDiscovering) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = PocketOrange)
-                        } else {
-                            Icon(Icons.Default.Refresh, stringResource(R.string.provider_refresh_models))
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = modelSearch,
-                    onValueChange = { modelSearch = it },
-                    leadingIcon = { Icon(Icons.Default.Search, null) },
-                    placeholder = { Text(stringResource(R.string.st_search_model_or_custom)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                )
-                Spacer(Modifier.height(12.dp))
-
-                if (status != null) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (statusOk) PocketOrange.copy(alpha = 0.09f)
-                        else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (statusOk) PocketOrange.copy(alpha = 0.28f)
-                            else MaterialTheme.colorScheme.error.copy(alpha = 0.35f),
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (isDiscovering) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(15.dp),
-                                    strokeWidth = 1.6.dp,
-                                    color = PocketOrange,
-                                )
-                            } else {
-                                Icon(
-                                    if (statusOk) Icons.Default.Info else Icons.Default.Warning,
-                                    contentDescription = null,
-                                    tint = if (statusOk) PocketOrange else MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                status.orEmpty(),
-                                fontSize = 11.sp,
-                                lineHeight = 15.sp,
-                                color = if (statusOk) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.weight(1f),
-                            )
-                            }
-                            statusProviderMessage?.let { providerMessage ->
-                                Text(
-                                    stringResource(R.string.st_provider_message, providerMessage),
-                                    fontSize = 10.sp,
-                                    lineHeight = 14.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 23.dp, top = 5.dp),
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                }
-
-                if (isDiscovering) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator(Modifier.size(32.dp), color = PocketOrange, strokeWidth = 3.dp)
-                            Spacer(Modifier.height(14.dp))
-                            Text(
-                                stringResource(R.string.st_discovering_models_from, selectedKind.localizedTitle()),
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                } else if (filteredModels.isEmpty()) {
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (modelSearch.isNotBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = PocketOrange.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, PocketOrange.copy(alpha = 0.5f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        model = modelSearch.trim()
-                                        modelSearch = ""
-                                        showModels = false
-                                    },
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(Icons.Default.Check, null, tint = PocketOrange, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(stringResource(R.string.st_use_custom_model_id), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text(modelSearch.trim(), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = PocketOrange)
-                                    }
-                                }
-                            }
-                        }
-
-
-                        Button(
-                            onClick = ::discoverModels,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.st_discover_models_from_api))
-                        }
-
-                        val recommended = remember(selectedKind, context) { defaultModelsForProvider(selectedKind, context) }
-                        if (recommended.isNotEmpty()) {
-                            Text(
-                                stringResource(R.string.st_recommended_models),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
-                            recommended.forEach { opt ->
-                                val isSelected = model == opt.id
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (isSelected) PocketOrange.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isSelected) PocketOrange.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            model = opt.id
-                                            modelSearch = ""
-                                            showModels = false
-                                        },
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                opt.displayName,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 14.sp,
-                                                color = if (isSelected) PocketOrange else MaterialTheme.colorScheme.onSurface,
-                                            )
-                                            Text(
-                                                opt.id,
-                                                fontSize = 11.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        AgentSelectionDot(selected = isSelected)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (modelSearch.isNotBlank() && filteredModels.none { it.id.equals(modelSearch.trim(), ignoreCase = true) }) {
-                            item {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = PocketOrange.copy(alpha = 0.12f),
-                                    border = BorderStroke(1.dp, PocketOrange.copy(alpha = 0.5f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            model = modelSearch.trim()
-                                            modelSearch = ""
-                                            showModels = false
-                                        },
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(Icons.Default.Check, null, tint = PocketOrange, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(10.dp))
-                                        Column(Modifier.weight(1f)) {
-                                            Text(stringResource(R.string.st_use_custom_model_id), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Text(modelSearch.trim(), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = PocketOrange)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        items(filteredModels, key = { it.id }) { option ->
-                            val isSelected = model == option.id
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (isSelected) PocketOrange.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSelected) PocketOrange.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        model = option.id
-                                        modelSearch = ""
-                                        showModels = false
-                                    },
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                option.displayName,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 14.sp,
-                                                color = if (isSelected) PocketOrange else MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            if (option.isFree) {
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(stringResource(R.string.st_free), color = Color(0xFF58C99C), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                            }
-                                        }
-                                        if (option.displayName != option.id) {
-                                            Text(
-                                                option.id,
-                                                fontSize = 11.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                    AgentSelectionDot(selected = isSelected)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     Scaffold(
         topBar = {
             TopAppBar(
@@ -819,11 +385,7 @@ fun AgentScreen(
                         Column {
                             Text(stringResource(R.string.agent_screen_title), fontWeight = FontWeight.Bold, fontSize = 17.sp)
                             Text(
-                                if (isAntigravity) {
-                                    "Antigravity · ${formatAntigravityModelName(state.antigravityModel)}"
-                                } else {
-                                    "${state.agentKind.localizedTitle()} · ${model.ifBlank { selectedKind.localizedTitle() }}"
-                                },
+                                "Antigravity · ${formatAntigravityModelName(state.antigravityModel)}",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -867,153 +429,93 @@ fun AgentScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // ── 1. Compact 3-Way Segmented Engine Selector ──
-            item {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            orderedAgents.forEach { agent ->
-                                val isSelected = viewedAgent == agent
-                                val installedVersion = state.installedAgentVersions[agent]
-                                val isInstalled = installedVersion != null
-                                val updateAvailable = state.agentUpdates.containsKey(agent)
-                                val shortTitle = when (agent) {
-                                    AgentKind.ANTIGRAVITY -> "Antigravity"
-                                    AgentKind.DEEPSEEK_HARNESS -> "DeepSeek"
-                                    AgentKind.CLAUDE_CODE -> "Claude Code"
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
-                                    border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable(enabled = state.agentInstalling == null) {
-                                            viewedAgent = agent
-                                            if (isInstalled) onSelectAgent(agent)
-                                        },
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                shortTitle,
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                fontSize = 12.sp,
-                                                color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                            )
-                                            if (updateAvailable) {
-                                                Spacer(Modifier.width(3.dp))
-                                                Box(Modifier.size(5.dp).background(PocketOrange, CircleShape))
-                                            }
-                                        }
+            // ── 1. Antigravity Runtime Status / Installer ──
+            if (state.agentInstalling == viewedAgent || !viewedAgentInstalled) {
+                item {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (state.agentInstalling == viewedAgent) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(Modifier.padding(12.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.6.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            state.agentMessage?.let { localizeAgentInstallMessage(it) }
+                                                ?: stringResource(R.string.agent_installing_binary),
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    LinearProgressIndicator(
+                                        progress = { state.agentProgress.coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    val downloaded = state.agentDownloadedBytes
+                                    val total = state.agentTotalBytes
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(Modifier.fillMaxWidth()) {
+                                        Text(
+                                            if (downloaded != null || total != null) {
+                                                buildString {
+                                                    append(formatAgentBytes(downloaded ?: 0L))
+                                                    total?.let { append(" / ${formatAgentBytes(it)}") }
+                                                }
+                                            } else {
+                                                stringResource(R.string.st_processing_files)
+                                            },
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            buildString {
+                                                append("${(state.agentProgress * 100).toInt()}%")
+                                                state.agentBytesPerSecond?.takeIf { it > 0L }?.let {
+                                                    append(" · ${formatAgentBytes(it)}/s")
+                                                }
+                                            },
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
                                 }
                             }
-                        }
-                    }
-
-                    if (state.agentInstalling == viewedAgent) {
-                        Spacer(Modifier.height(6.dp))
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.padding(12.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.6.dp)
-                                    Spacer(Modifier.width(8.dp))
+                        } else {
+                            val viewedAgentTitle = stringResource(R.string.agent_title_antigravity)
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(Modifier.padding(16.dp)) {
                                     Text(
-                                        state.agentMessage?.let { localizeAgentInstallMessage(it) }
-                                            ?: stringResource(R.string.agent_installing_binary),
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        stringResource(R.string.agent_not_installed, viewedAgentTitle),
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
                                     )
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                LinearProgressIndicator(
-                                    progress = { state.agentProgress.coerceIn(0f, 1f) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                val downloaded = state.agentDownloadedBytes
-                                val total = state.agentTotalBytes
-                                Spacer(Modifier.height(6.dp))
-                                Row(Modifier.fillMaxWidth()) {
+                                    Spacer(Modifier.height(4.dp))
                                     Text(
-                                        if (downloaded != null || total != null) {
-                                            buildString {
-                                                append(formatAgentBytes(downloaded ?: 0L))
-                                                total?.let { append(" / ${formatAgentBytes(it)}") }
-                                            }
-                                        } else {
-                                            stringResource(R.string.st_processing_files)
-                                        },
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        buildString {
-                                            append("${(state.agentProgress * 100).toInt()}%")
-                                            state.agentBytesPerSecond?.takeIf { it > 0L }?.let {
-                                                append(" · ${formatAgentBytes(it)}/s")
-                                            }
-                                        },
-                                        fontSize = 10.sp,
+                                        stringResource(R.string.agent_install_description, viewedAgent.downloadNote),
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                }
-                            }
-                        }
-                    } else if (!viewedAgentInstalled) {
-                        val viewedAgentTitle = stringResource(
-                            when (viewedAgent) {
-                                AgentKind.CLAUDE_CODE -> R.string.agent_title_claude
-                                AgentKind.DEEPSEEK_HARNESS -> R.string.agent_title_deepseek
-                                AgentKind.ANTIGRAVITY -> R.string.agent_title_antigravity
-                            },
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.padding(16.dp)) {
-                                Text(
-                                    stringResource(R.string.agent_not_installed, viewedAgentTitle),
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    stringResource(R.string.agent_install_description, viewedAgent.downloadNote),
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Spacer(Modifier.height(12.dp))
-                                Button(
-                                    onClick = { onInstallAgent(viewedAgent) },
-                                    enabled = state.agentInstalling == null,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Text(stringResource(R.string.agent_install_action, viewedAgentTitle), fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.height(12.dp))
+                                    Button(
+                                        onClick = { onInstallAgent(viewedAgent) },
+                                        enabled = state.agentInstalling == null,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        Text(stringResource(R.string.agent_install_action, viewedAgentTitle), fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
@@ -1021,11 +523,9 @@ fun AgentScreen(
                 }
             }
 
-            // ── 2. Primary Configuration Card (Antigravity OR Provider) ──
+            // ── 2. Primary Configuration Card (Antigravity) ──
             item {
-                if (!viewedAgentInstalled || viewedAgent != state.agentKind) {
-                    // Installation/selection guidance is shown directly below the tabs.
-                } else if (state.agentKind == AgentKind.ANTIGRAVITY) {
+                if (viewedAgentInstalled) {
                     AgentAntigravityCard(
                         state = state,
                         code = antigravityCode,
@@ -1036,167 +536,8 @@ fun AgentScreen(
                         onRefreshModels = onRefreshAntigravityModels,
                         onOpenModelSheet = { showAntigravityModelSheet = true },
                         onSetEffort = onSetAntigravityEffort,
+                        onSetMode = onSetAntigravityMode,
                         onTest = onPing,
-                    )
-                } else {
-                    AgentProviderCard(
-                        onTest = onPing,
-                        state = state,
-                        selectedKind = selectedKind,
-                        baseUrl = baseUrl,
-                        model = model,
-                        dshApi = dshApi,
-                        openRouterProviderOrder = openRouterProviderOrder,
-                        openRouterAllowFallbacks = openRouterAllowFallbacks,
-                        apiKey = apiKey,
-                        customHeaders = customHeaders,
-                        models = models,
-                        isDiscovering = isDiscovering,
-                        isValidating = isValidating,
-                        status = status,
-                        statusOk = statusOk,
-                        statusProviderMessage = statusProviderMessage,
-                        keyConnectionStatuses = keyConnectionStatuses,
-                        savedKeys = savedKeys,
-                        newKeyName = newKeyName,
-                        newApiKey = newApiKey,
-                        newKeyVisible = newKeyVisible,
-                        onProvider = { kind ->
-                            selectedKind = kind
-                            baseUrl = kind.defaultBaseUrl
-                            model = kind.defaultModel
-                            dshApi = defaultDshApiForProvider(kind)
-                            openRouterProviderOrder = ""
-                            openRouterAllowFallbacks = true
-                            customHeaders = if (kind == state.provider.kind && baseUrl == state.provider.baseUrl) {
-                                state.provider.customHeaders
-                            } else {
-                                ""
-                            }
-                            models = emptyList()
-                            modelSearch = ""
-                            showModels = false
-                            newKeyName = ""
-                            newApiKey = ""
-                            status = null
-                            statusProviderMessage = null
-                        },
-                        onBaseUrl = {
-                            baseUrl = it
-                            customHeaders = ""
-                            if (state.agentKind == AgentKind.DEEPSEEK_HARNESS && selectedKind == ProviderKind.CUSTOM) {
-                                dshApi = inferredDshApiForUrl(it)
-                            }
-                            models = emptyList()
-                            status = null
-                            statusProviderMessage = null
-                            keyConnectionStatuses = emptyMap()
-                        },
-                        onModel = { model = it; status = null; statusProviderMessage = null; keyConnectionStatuses = emptyMap() },
-                        onCustomHeaders = {
-                            customHeaders = it
-                            models = emptyList()
-                            status = null
-                            statusProviderMessage = null
-                            keyConnectionStatuses = emptyMap()
-                        },
-                        onDshApi = { dshApi = it; status = null; statusProviderMessage = null; keyConnectionStatuses = emptyMap() },
-                        onOpenRouterProviderOrder = {
-                            openRouterProviderOrder = it
-                            status = null
-                            statusProviderMessage = null
-                            keyConnectionStatuses = emptyMap()
-                        },
-                        onOpenRouterAllowFallbacks = {
-                            openRouterAllowFallbacks = it
-                            status = null
-                            statusProviderMessage = null
-                            keyConnectionStatuses = emptyMap()
-                        },
-                        onNewKeyName = { newKeyName = it },
-                        onNewApiKey = { newApiKey = it },
-                        onToggleNewKey = { newKeyVisible = !newKeyVisible },
-                        onAddKey = {
-                            savedKeys = onAddApiKey(selectedKind, newKeyName, newApiKey.trim())
-                            newKeyName = ""
-                            newApiKey = ""
-                            apiKey = getSavedApiKey(selectedKind)
-                            status = context.getString(R.string.st_api_key_added_for, context.getString(selectedKind.titleRes()))
-                            statusOk = true
-                        },
-                        onActivateKey = { keyId ->
-                            savedKeys = onActivateApiKey(selectedKind, keyId)
-                            apiKey = getSavedApiKey(selectedKind)
-                            status = context.getString(R.string.st_active_key_changed_for, context.getString(selectedKind.titleRes()))
-                            statusOk = true
-                        },
-                        onRemoveKey = { keyId ->
-                            savedKeys = onRemoveApiKey(selectedKind, keyId)
-                            apiKey = getSavedApiKey(selectedKind)
-                            keyConnectionStatuses = keyConnectionStatuses - keyId
-                            status = context.getString(R.string.st_api_key_removed_from, context.getString(selectedKind.titleRes()))
-                            statusOk = true
-                        },
-                        onOpenModelSheet = {
-                            showModels = true
-                        },
-                        onDiscover = ::discoverModels,
-                        onValidate = {
-                            scope.launch {
-                                isValidating = true
-                                val activeKeyId = savedKeys.firstOrNull { it.isActive }?.id
-                                if (activeKeyId != null) {
-                                    keyConnectionStatuses = keyConnectionStatuses +
-                                        (activeKeyId to KeyConnectionStatus(context.getString(R.string.st_checking_connection)))
-                                    status = null
-                                } else {
-                                    status = context.getString(R.string.st_checking_connection)
-                                    statusOk = true
-                                }
-                                val kind = selectedKind
-                                val url = if (kind.fixedBaseUrl) kind.defaultBaseUrl else baseUrl.trim()
-                                val profile = ProviderProfile(
-                                    kind,
-                                    url,
-                                    model.trim(),
-                                    dshApi = dshApi,
-                                    openRouterProviderOrder = openRouterProviderOrder,
-                                    openRouterAllowFallbacks = openRouterAllowFallbacks,
-                                    customHeaders = customHeaders,
-                                )
-                                if (kind == ProviderKind.CLAUDE) {
-                                    onSaveProvider(profile, apiKey.trim())
-                                    status = context.getString(R.string.st_claude_token_saved_status)
-                                    statusOk = true
-                                    activeKeyId?.let {
-                                        keyConnectionStatuses = keyConnectionStatuses +
-                                            (it to KeyConnectionStatus(context.getString(R.string.st_subscription_token_saved), true, label = context.getString(R.string.st_saved)))
-                                    }
-                                } else when (val result = onValidateProvider(profile, apiKey.trim(), models)) {
-                                    is ConnectionValidation.Success -> {
-                                        onSaveProvider(profile, apiKey.trim())
-                                        if (activeKeyId != null) {
-                                            keyConnectionStatuses = keyConnectionStatuses +
-                                                (activeKeyId to KeyConnectionStatus(selectedProviderVerifiedMessage, true, label = verifiedStatusLabel))
-                                        } else {
-                                            status = selectedProviderVerifiedMessage
-                                            statusOk = true
-                                        }
-                                    }
-                                    is ConnectionValidation.Failure -> {
-                                        if (activeKeyId != null) {
-                                            keyConnectionStatuses = keyConnectionStatuses +
-                                                (activeKeyId to KeyConnectionStatus(result.message, false, result.providerMessage, result.label))
-                                        } else {
-                                            status = result.message
-                                            statusOk = false
-                                            statusProviderMessage = result.providerMessage
-                                        }
-                                    }
-                                }
-                                isValidating = false
-                            }
-                        },
                     )
                 }
             }
@@ -1253,6 +594,7 @@ private fun AgentAntigravityCard(
     onRefreshModels: () -> Unit,
     onOpenModelSheet: () -> Unit,
     onSetEffort: (String) -> Unit,
+    onSetMode: (String) -> Unit = {},
     onTest: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
@@ -1524,6 +866,70 @@ private fun AgentAntigravityCard(
                         }
                     }
                 }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                // CLI Execution Mode (`--mode`)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Execution Mode",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            state.antigravityMode,
+                            fontSize = 11.sp,
+                            color = PocketOrange,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            com.jarves.mh.runtime.ANTIGRAVITY_MODES.forEach { mode ->
+                                val isSelected = state.antigravityMode == mode
+                                Surface(
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (isSelected) PocketOrange else Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { onSetMode(mode) },
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 2.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            when (mode) {
+                                                "accept-edits" -> "Accept"
+                                                else -> mode.replaceFirstChar { it.uppercase() }
+                                            },
+                                            fontSize = 11.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isSelected) Color(0xFF241107) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (auth.status == AntigravityAuthStatus.SIGNED_IN) {
@@ -1576,489 +982,6 @@ private fun AgentAntigravityCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 modifier = Modifier.fillMaxWidth(),
             )
-        }
-    }
-}
-
-@Composable
-internal fun CustomProviderHeadersField(value: String, onValueChange: (String) -> Unit) {
-    val invalid = remember(value) { com.jarves.mh.model.parseCustomProviderHeaders(value) == null }
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = { Text(stringResource(R.string.provider_custom_headers)) },
-        supportingText = {
-            Text(stringResource(if (invalid) R.string.provider_custom_headers_invalid else R.string.provider_custom_headers_help))
-        },
-        isError = invalid,
-        minLines = 2,
-        maxLines = 4,
-        visualTransformation = VisualTransformation { text ->
-            val masked = text.text.split('\n').joinToString("\n") { line ->
-                val separator = line.indexOf(':')
-                if (separator < 0) line else line.take(separator + 1) + "•".repeat(line.length - separator - 1)
-            }
-            TransformedText(AnnotatedString(masked), OffsetMapping.Identity)
-        },
-        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-    )
-}
-
-@Composable
-private fun AgentProviderCard(
-    onTest: () -> Unit = {},
-    state: AppUiState,
-    selectedKind: ProviderKind,
-    baseUrl: String,
-    model: String,
-    dshApi: String,
-    openRouterProviderOrder: String,
-    openRouterAllowFallbacks: Boolean,
-    apiKey: String,
-    customHeaders: String,
-    models: List<DiscoveredModel>,
-    isDiscovering: Boolean,
-    isValidating: Boolean,
-    status: String?,
-    statusOk: Boolean,
-    statusProviderMessage: String?,
-    keyConnectionStatuses: Map<String, KeyConnectionStatus>,
-    savedKeys: List<ApiKeyInfo>,
-    newKeyName: String,
-    newApiKey: String,
-    newKeyVisible: Boolean,
-    onProvider: (ProviderKind) -> Unit,
-    onBaseUrl: (String) -> Unit,
-    onCustomHeaders: (String) -> Unit,
-    onModel: (String) -> Unit,
-    onDshApi: (String) -> Unit,
-    onOpenRouterProviderOrder: (String) -> Unit,
-    onOpenRouterAllowFallbacks: (Boolean) -> Unit,
-    onNewKeyName: (String) -> Unit,
-    onNewApiKey: (String) -> Unit,
-    onToggleNewKey: () -> Unit,
-    onAddKey: () -> Unit,
-    onActivateKey: (String) -> Unit,
-    onRemoveKey: (String) -> Unit,
-    onOpenModelSheet: () -> Unit,
-    onDiscover: () -> Unit,
-    onValidate: () -> Unit,
-) {
-    val visibleKinds = remember(state.agentKind) { providersForAgent(state.agentKind) }
-    var connectionExpanded by rememberSaveable(selectedKind) { mutableStateOf(false) }
-    // Keep this state across provider changes so selecting Custom API can
-    // immediately reveal its required setup instead of resetting on recomposition.
-    var endpointExpanded by rememberSaveable(state.agentKind) { mutableStateOf(false) }
-    var keysExpanded by rememberSaveable(state.agentKind, selectedKind) { mutableStateOf(false) }
-    var addKeyExpanded by rememberSaveable(savedKeys.isEmpty()) { mutableStateOf(savedKeys.isEmpty()) }
-    val activeKey = savedKeys.firstOrNull { it.isActive }
-    val activeKeyStatus = activeKey?.let { keyConnectionStatuses[it.id] }
-    val context = LocalContext.current
-
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            Modifier.padding(horizontal = 16.dp, vertical = 18.dp),
-        ) {
-            Text(stringResource(R.string.agent_provider_title), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(12.dp))
-
-            PremiumSummaryRow(
-                icon = Icons.Default.Link,
-                title = stringResource(selectedKind.titleRes()),
-                subtitle = stringResource(selectedKind.subtitleRes()),
-                expanded = connectionExpanded,
-                onClick = { connectionExpanded = !connectionExpanded },
-            )
-
-            AnimatedVisibility(connectionExpanded) {
-                Column(
-                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f),
-                    ) {
-                        Column {
-                            visibleKinds.forEachIndexed { index, kind ->
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            onProvider(kind)
-                                            connectionExpanded = false
-                                            endpointExpanded = kind == ProviderKind.CUSTOM
-                                        }
-                                        .padding(horizontal = 13.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(stringResource(kind.titleRes()), fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                        Text(stringResource(kind.subtitleRes()), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                    }
-                                    AgentSelectionDot(selectedKind == kind)
-                                }
-                                if (index != visibleKinds.lastIndex) {
-                                    HorizontalDivider(Modifier.padding(start = 13.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                                }
-                            }
-                        }
-                    }
-
-                }
-            }
-
-            if (selectedKind != ProviderKind.CLAUDE) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-
-                PremiumSummaryRow(
-                    icon = Icons.Default.Info,
-                    title = stringResource(if (selectedKind == ProviderKind.CUSTOM) R.string.agent_custom_api_settings else R.string.agent_endpoint_protocol),
-                    subtitle = buildString {
-                        append(baseUrl.ifBlank { stringResource(R.string.st_base_url_required) })
-                        if (state.agentKind == AgentKind.DEEPSEEK_HARNESS && selectedKind in DSH_PROTOCOL_PROVIDERS) {
-                            append(" · ")
-                            append(if (selectedKind.fixedProtocol) defaultDshApiForProvider(selectedKind) else dshApi)
-                        }
-                    },
-                    expanded = endpointExpanded,
-                    onClick = { endpointExpanded = !endpointExpanded },
-                )
-
-                AnimatedVisibility(endpointExpanded) {
-                    Column(
-                        modifier = Modifier.padding(top = 8.dp, bottom = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (selectedKind == ProviderKind.CUSTOM) {
-                            Text(
-                                stringResource(R.string.st_custom_endpoint_hint),
-                                fontSize = 11.sp,
-                                lineHeight = 15.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        OutlinedTextField(
-                            value = baseUrl,
-                            onValueChange = { if (!selectedKind.fixedBaseUrl) onBaseUrl(it) },
-                            label = { Text(stringResource(R.string.provider_base_url)) },
-                            supportingText = if (selectedKind.fixedBaseUrl) ({ Text(stringResource(R.string.provider_fixed_by, stringResource(selectedKind.titleRes()))) }) else null,
-                            readOnly = selectedKind.fixedBaseUrl,
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                        )
-                        if (selectedKind == ProviderKind.CUSTOM && state.agentKind == AgentKind.CLAUDE_CODE) {
-                            CustomProviderHeadersField(customHeaders, onCustomHeaders)
-                        }
-                        if (selectedKind == ProviderKind.LLM_ROUTER) {
-                            OutlinedTextField(
-                                value = openRouterProviderOrder,
-                                onValueChange = onOpenRouterProviderOrder,
-                                label = { Text(stringResource(R.string.st_provider_order)) },
-                                placeholder = { Text("exacto, together") },
-                                supportingText = {
-                                    Text(stringResource(R.string.st_provider_order_help))
-                                },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(stringResource(R.string.st_allow_provider_fallbacks), fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                    Text(
-                                        stringResource(R.string.st_allow_provider_fallbacks_help),
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Switch(
-                                    checked = openRouterAllowFallbacks,
-                                    onCheckedChange = onOpenRouterAllowFallbacks,
-                                    enabled = openRouterProviderOrder.isNotBlank(),
-                                )
-                            }
-                        }
-                        if (state.agentKind == AgentKind.DEEPSEEK_HARNESS && selectedKind in DSH_PROTOCOL_PROVIDERS && !selectedKind.fixedProtocol) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text(stringResource(R.string.provider_gateway_protocol), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.height(5.dp))
-                                Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)) {
-                                    Column {
-                                        listOf("anthropic-messages", "openai-completions", "openai-responses").forEach { option ->
-                                            Row(
-                                                Modifier.fillMaxWidth().clickable { onDshApi(option) }.padding(horizontal = 12.dp, vertical = 9.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Text(option, Modifier.weight(1f), fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                                                AgentSelectionDot(dshApi == option)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(stringResource(R.string.agent_model_access), fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Text(
-                        if (isDiscovering) stringResource(R.string.agent_discovering) else if (models.isEmpty()) stringResource(R.string.agent_discover_models) else stringResource(R.string.agent_models_count, models.size),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = PocketOrange,
-                        modifier = Modifier.clickable(enabled = !isDiscovering, onClick = onDiscover).padding(6.dp),
-                    )
-                }
-
-                PremiumSummaryRow(
-                    icon = Icons.Default.AutoAwesome,
-                    title = stringResource(R.string.agent_ai_model),
-                    subtitle = model.ifBlank { stringResource(R.string.agent_select_model) },
-                    expanded = false,
-                    onClick = onOpenModelSheet,
-                )
-            } else {
-                Text(
-                    stringResource(R.string.st_claude_setup_token_hint),
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
-            }
-
-            if (status != null) {
-                Column(modifier = Modifier.padding(start = 48.dp, end = 8.dp, bottom = 8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (statusOk) Icons.Default.Info else Icons.Default.Warning, null, tint = if (statusOk) PocketOrange else MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(7.dp))
-                        Text(status, fontSize = 10.sp, lineHeight = 14.sp, color = if (statusOk) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-                    }
-                    statusProviderMessage?.let { providerMessage ->
-                        Text(stringResource(R.string.st_provider_message, providerMessage), fontSize = 10.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 21.dp, top = 4.dp))
-                    }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-
-            PremiumSummaryRow(
-                icon = Icons.Default.Key,
-                title = stringResource(if (selectedKind == ProviderKind.CLAUDE) R.string.agent_subscription_token else R.string.agent_credentials),
-                subtitle = buildString {
-                    append(activeKey?.name ?: if (selectedKind == ProviderKind.CLAUDE) stringResource(R.string.st_no_subscription_token_saved) else stringResource(R.string.st_no_api_key_saved))
-                    if (activeKey != null) {
-                        append(" · ")
-                        append(stringResource(R.string.st_active))
-                    }
-                    activeKeyStatus?.let {
-                        append(" · ")
-                        append(when (it.successful) { true -> stringResource(R.string.agent_status_verified); false -> it.label; null -> stringResource(R.string.provider_checking) })
-                    }
-                },
-                positive = activeKeyStatus?.successful == true,
-                error = activeKeyStatus?.successful == false,
-                expanded = keysExpanded,
-                onClick = { keysExpanded = !keysExpanded },
-            )
-
-            activeKeyStatus?.let { keyStatus ->
-                if (!keysExpanded) {
-                    Text(
-                        keyStatus.message,
-                        fontSize = 10.sp,
-                        lineHeight = 14.sp,
-                        color = when (keyStatus.successful) {
-                            true -> Color(0xFF2E9D72)
-                            false -> MaterialTheme.colorScheme.error
-                            null -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.padding(start = 48.dp, end = 8.dp, bottom = 8.dp),
-                    )
-                    keyStatus.providerMessage?.let { providerMessage ->
-                        Text(
-                            stringResource(R.string.st_provider_message, providerMessage),
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 48.dp, end = 8.dp, bottom = 8.dp),
-                        )
-                    }
-                }
-            }
-
-            AnimatedVisibility(keysExpanded) {
-                Column(
-                    modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (selectedKind == ProviderKind.CLAUDE) stringResource(R.string.st_saved_tokens_count, savedKeys.size) else stringResource(R.string.st_saved_keys_count, savedKeys.size), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                        Text(
-                            if (addKeyExpanded) stringResource(R.string.action_cancel) else stringResource(R.string.st_add_key_plus),
-                            fontSize = 11.sp,
-                            color = PocketOrange,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clickable { addKeyExpanded = !addKeyExpanded }.padding(6.dp),
-                        )
-                    }
-                    savedKeys.forEach { key ->
-                        val keyStatus = keyConnectionStatuses[key.id]
-                        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)) {
-                            Column {
-                                Row(
-                                    Modifier.fillMaxWidth().clickable { onActivateKey(key.id) }.padding(start = 12.dp, top = 7.dp, bottom = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(key.name, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                        Text(if (key.isActive) stringResource(R.string.st_active) else stringResource(R.string.st_tap_to_activate), fontSize = 10.sp, color = if (key.isActive) PocketOrange else MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    AgentSelectionDot(key.isActive)
-                                    IconButton(onClick = { onRemoveKey(key.id) }) {
-                                        Icon(Icons.Default.DeleteSweep, stringResource(R.string.action_remove), Modifier.size(17.dp))
-                                    }
-                                }
-                                keyStatus?.let {
-                                    Row(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        if (it.successful == null) CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.5.dp)
-                                        else Icon(if (it.successful) Icons.Default.CheckCircle else Icons.Default.Warning, null, tint = if (it.successful) Color(0xFF2E9D72) else MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
-                                        Spacer(Modifier.width(7.dp))
-                                        Column(Modifier.weight(1f)) {
-                                            Text(it.message, fontSize = 10.sp, lineHeight = 14.sp, color = if (it.successful == false) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                                            it.providerMessage?.let { providerMessage ->
-                                                Text(stringResource(R.string.st_provider_message, providerMessage), fontSize = 10.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(addKeyExpanded) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = newKeyName,
-                                onValueChange = { input ->
-                                    if ((input.startsWith("sk-") || input.startsWith("ant-") || input.length > 30) && !input.contains(" ") && newApiKey.isBlank()) {
-                                        onNewApiKey(input.trim())
-                                        onNewKeyName(context.getString(R.string.st_key_default_name, context.getString(selectedKind.titleRes())))
-                                    } else onNewKeyName(input)
-                                },
-                                label = { Text(if (selectedKind == ProviderKind.CLAUDE) stringResource(R.string.st_token_name) else stringResource(R.string.provider_key_name)) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                            )
-                            OutlinedTextField(
-                                value = newApiKey,
-                                onValueChange = onNewApiKey,
-                                label = { Text(if (selectedKind == ProviderKind.CLAUDE) stringResource(R.string.provider_claude_token) else stringResource(R.string.provider_api_key)) },
-                                singleLine = true,
-                                visualTransformation = if (newKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                trailingIcon = { IconButton(onClick = onToggleNewKey) { Icon(if (newKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility, stringResource(R.string.st_toggle_visibility)) } },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                            )
-                            Button(
-                                onClick = { onAddKey(); addKeyExpanded = false },
-                                enabled = newKeyName.isNotBlank() && newApiKey.isNotBlank(),
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                            ) { Text(if (selectedKind == ProviderKind.CLAUDE) stringResource(R.string.st_save_token) else stringResource(R.string.st_save_api_key)) }
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-            OutlinedButton(
-                onClick = onValidate,
-                enabled = (apiKey.isNotBlank() || selectedKind == ProviderKind.CUSTOM) && !isDiscovering && !isValidating &&
-                    (selectedKind == ProviderKind.CLAUDE || (baseUrl.isNotBlank() && model.isNotBlank())),
-                modifier = Modifier.fillMaxWidth().height(46.dp),
-                shape = RoundedCornerShape(13.dp),
-                border = BorderStroke(1.dp, PocketOrange.copy(alpha = 0.7f)),
-            ) {
-                if (isValidating) {
-                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.8.dp, color = PocketOrange)
-                    Spacer(Modifier.width(8.dp))
-                } else {
-                    Icon(if (selectedKind == ProviderKind.CLAUDE) Icons.Default.Check else Icons.Default.Refresh, null, Modifier.size(16.dp), tint = PocketOrange)
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(
-                    when {
-                        isValidating && selectedKind == ProviderKind.CLAUDE -> stringResource(R.string.st_saving_token)
-                        isValidating -> stringResource(R.string.st_testing_connection)
-                        selectedKind == ProviderKind.CLAUDE -> stringResource(R.string.st_save_subscription_token)
-                        else -> stringResource(R.string.agent_test_connection)
-                    },
-                    color = PocketOrange,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            // Claude subscriptions can't be pinged over HTTP; this runs a one-word Claude Code prompt.
-            if (selectedKind == ProviderKind.CLAUDE && savedKeys.isNotEmpty() && state.provider.kind == ProviderKind.CLAUDE) {
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = onTest,
-                    enabled = state.apiPingStatus != ApiPingStatus.PINGING && !isValidating,
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
-                    shape = RoundedCornerShape(13.dp),
-                    border = BorderStroke(1.dp, PocketOrange.copy(alpha = 0.7f)),
-                ) {
-                    if (state.apiPingStatus == ApiPingStatus.PINGING) {
-                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.8.dp, color = PocketOrange)
-                    } else {
-                        Icon(Icons.Default.Refresh, null, Modifier.size(16.dp), tint = PocketOrange)
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        stringResource(if (state.apiPingStatus == ApiPingStatus.PINGING) R.string.st_testing_connection else R.string.agent_test_connection),
-                        color = PocketOrange,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                state.apiPingMessage?.takeIf { state.apiPingStatus != ApiPingStatus.IDLE }?.let { message ->
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            if (state.apiPingStatus == ApiPingStatus.FAILED) Icons.Default.Warning else Icons.Default.CheckCircle,
-                            contentDescription = null,
-                            tint = if (state.apiPingStatus == ApiPingStatus.FAILED) MaterialTheme.colorScheme.error else Color(0xFF2E9D72),
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            message,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = if (state.apiPingStatus == ApiPingStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
         }
     }
 }
@@ -2260,41 +1183,4 @@ private fun AgentSelectionDot(selected: Boolean) {
     }
 }
 
-/** Provides popular default models for providers when discovery hasn't been run or is unavailable. */
-private fun defaultModelsForProvider(kind: ProviderKind, context: android.content.Context): List<DiscoveredModel> = when (kind) {
-    ProviderKind.DEEPSEEK -> listOf(
-        DiscoveredModel("deepseek-v4-flash", "DeepSeek-V4 Flash"),
-    )
-    ProviderKind.OPENCODE_ZEN -> listOf(
-        DiscoveredModel(ProviderKind.OPENCODE_ZEN.defaultModel, context.getString(R.string.md_model_opencode_default)),
-    )
-    ProviderKind.OPENCODE_GO -> listOf(
-        DiscoveredModel("deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
-        DiscoveredModel("kimi-k3.1-pro", "Kimi K3.1 Pro"),
-        DiscoveredModel("gpt-6-luna", "GPT-6 Luna"),
-        DiscoveredModel("claude-haiku-5-5", "Claude Haiku 5.5"),
-    )
-    ProviderKind.NVIDIA_NIM -> listOf(
-        DiscoveredModel(ProviderKind.NVIDIA_NIM.defaultModel, "Qwen 2.5 Coder 32B"),
-    )
-    ProviderKind.ANTHROPIC -> listOf(
-        DiscoveredModel("claude-3-7-sonnet-20250219", "Claude 3.7 Sonnet (Hybrid)"),
-        DiscoveredModel("claude-3-5-sonnet-20241022", "Claude 3.5 Sonnet v2"),
-        DiscoveredModel("claude-3-5-haiku-20241022", "Claude 3.5 Haiku"),
-    )
-    ProviderKind.LLM_ROUTER -> listOf(
-        DiscoveredModel("deepseek/deepseek-r1", "DeepSeek R1 (via OpenRouter)"),
-        DiscoveredModel("anthropic/claude-3.7-sonnet", "Claude 3.7 Sonnet"),
-        DiscoveredModel("openai/gpt-4o", "GPT-4o"),
-        DiscoveredModel("meta-llama/llama-3.3-70b-instruct", "Llama 3.3 70B"),
-    )
-    ProviderKind.KIMI -> listOf(
-        DiscoveredModel("kimi-k2.6", "Kimi K2.6"),
-        DiscoveredModel("moonshot-v1-8k", "Moonshot v1 8K"),
-        DiscoveredModel("moonshot-v1-32k", "Moonshot v1 32K"),
-    )
-    else -> if (kind.defaultModel.isNotBlank()) listOf(
-        DiscoveredModel(kind.defaultModel, context.getString(R.string.md_model_default, context.getString(kind.titleRes()), kind.defaultModel))
-    ) else emptyList()
-}
 

@@ -176,7 +176,8 @@ fun TerminalScreen(
         "python3 --version",
         "df -h",
         "free -m",
-        "claude --version",
+        "agy --version",
+        "agy models",
     )
 
     Scaffold(

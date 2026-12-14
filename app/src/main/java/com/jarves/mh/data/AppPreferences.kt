@@ -9,17 +9,11 @@ import com.jarves.mh.model.ProjectKind
 import com.jarves.mh.model.ProjectType
 import com.jarves.mh.model.AndroidTemplate
 import com.jarves.mh.model.ProjectChat
-import com.jarves.mh.model.ProviderKind
-import com.jarves.mh.model.ProviderProfile
-import com.jarves.mh.model.defaultDshApiForProvider
 import com.jarves.mh.model.projectSlug
-import com.jarves.mh.model.providersForAgent
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.time.Instant
-
-private const val CLAUDE_CUSTOM_HEADERS_ID = "claude_custom_provider_headers"
 
 class AppPreferences(private val context: Context) {
     private val preferences = context.getSharedPreferences("pocket_preferences", Context.MODE_PRIVATE)
@@ -40,15 +34,15 @@ class AppPreferences(private val context: Context) {
         get() = preferences.getBoolean("initial_language_selected", onboardingComplete || runtimeSetupComplete)
         set(value) { preferences.edit().putBoolean("initial_language_selected", value).apply() }
 
-    /** Coding agent engine the user picked during setup. Absent = pre-agent-choice install → Claude. */
+    /** Antigravity CLI is the sole coding agent engine in this build. */
     var agentKind: String
-        get() = preferences.getString("agent_kind", AgentKind.CLAUDE_CODE.stableId) ?: AgentKind.CLAUDE_CODE.stableId
-        set(value) { preferences.edit().putString("agent_kind", value).apply() }
+        get() = AgentKind.ANTIGRAVITY.stableId
+        set(value) { preferences.edit().putString("agent_kind", AgentKind.fromStored(value).stableId).apply() }
 
-    /** Agent chosen for the initial runtime installation; used as the leading UI tab. */
+    /** Primary agent identifier retained for compatibility. */
     var primaryAgentKind: String
-        get() = preferences.getString("primary_agent_kind", "") ?: ""
-        set(value) { preferences.edit().putString("primary_agent_kind", value).apply() }
+        get() = AgentKind.ANTIGRAVITY.stableId
+        set(value) { preferences.edit().putString("primary_agent_kind", AgentKind.fromStored(value).stableId).apply() }
 
     var antigravityModel: String
         get() = preferences.getString("agent_antigravity_model", "") ?: ""
@@ -57,6 +51,10 @@ class AppPreferences(private val context: Context) {
     var antigravityEffort: String
         get() = preferences.getString("agent_antigravity_effort", "high") ?: "high"
         set(value) { preferences.edit().putString("agent_antigravity_effort", value).apply() }
+
+    var antigravityMode: String
+        get() = preferences.getString("agent_antigravity_mode", "default") ?: "default"
+        set(value) { preferences.edit().putString("agent_antigravity_mode", value).apply() }
 
     /** Raw MCP server configuration ({"mcpServers": {...}}) passed to Claude Code (#78). */
     var mcpServersJson: String
@@ -129,11 +127,6 @@ class AppPreferences(private val context: Context) {
         val version = if (agent == AgentKind.ANTIGRAVITY) "v2_" else ""
         return "agent_conversation_${version}${agent.stableId}_${projectId}_$chatId"
     }
-
-    /** Pinned dsh version recorded when DeepSeek Harness was installed. */
-    var dshVersion: String
-        get() = preferences.getString("dsh_version", "") ?: ""
-        set(value) { preferences.edit().putString("dsh_version", value).apply() }
 
     var themeMode: String
         get() = preferences.getString("theme_mode", "dark") ?: "dark"
@@ -231,126 +224,6 @@ class AppPreferences(private val context: Context) {
             is Set<*> -> putStringSet(key, value.filterIsInstance<String>().toSet())
         }
     }
-
-    fun saveProvider(profile: ProviderProfile, agent: AgentKind? = null) {
-        val editor = preferences.edit()
-            .putString("provider_kind", profile.kind.name)
-            .putString("provider_base_url", profile.baseUrl)
-            .putString("provider_model", profile.model)
-            .putString("provider_dsh_api", profile.dshApi)
-            .putString("provider_openrouter_order", profile.openRouterProviderOrder)
-            .putBoolean("provider_openrouter_allow_fallbacks", profile.openRouterAllowFallbacks)
-        if (agent != null) {
-            val prefix = providerPrefix(agent)
-            editor
-                .putString("${prefix}kind", profile.kind.name)
-                .putString("${prefix}base_url", profile.baseUrl)
-                .putString("${prefix}model", profile.model)
-                .putString("${prefix}dsh_api", profile.dshApi)
-                .putString("${prefix}openrouter_order", profile.openRouterProviderOrder)
-                .putBoolean("${prefix}openrouter_allow_fallbacks", profile.openRouterAllowFallbacks)
-        }
-        editor.apply()
-    }
-
-    fun saveClaudeCustomHeaders(vault: ApiKeyVault, profile: ProviderProfile) {
-        if (profile.customHeaders.isBlank()) {
-            vault.remove(CLAUDE_CUSTOM_HEADERS_ID)
-        } else {
-            val value = "${profile.resolvedBaseUrl.trim().trimEnd('/')}\n${profile.customHeaders}"
-            vault.put(CLAUDE_CUSTOM_HEADERS_ID, java.util.Base64.getUrlEncoder().encodeToString(value.toByteArray()))
-        }
-    }
-
-    private fun loadClaudeCustomHeaders(vault: ApiKeyVault, baseUrl: String): String {
-        val encoded = vault.get(CLAUDE_CUSTOM_HEADERS_ID) ?: return ""
-        val decoded = runCatching { java.util.Base64.getUrlDecoder().decode(encoded).decodeToString() }
-            .getOrDefault("")
-        val prefix = "${baseUrl.trim().trimEnd('/')}\n"
-        return if (decoded.startsWith(prefix)) decoded.removePrefix(prefix) else ""
-    }
-
-    fun loadProvider(vault: ApiKeyVault, agent: AgentKind? = null): ProviderProfile {
-        val prefix = agent?.let(::providerPrefix)
-        val hasAgentProfile = prefix != null && preferences.contains("${prefix}kind")
-        val sourcePrefix = if (hasAgentProfile) prefix.orEmpty() else "provider_"
-        val storedKind = runCatching {
-            ProviderKind.valueOf(preferences.getString("${sourcePrefix}kind", null).orEmpty())
-        }.getOrNull()
-        val storedBaseUrl = storedKind?.let {
-            preferences.getString("${sourcePrefix}base_url", it.defaultBaseUrl) ?: it.defaultBaseUrl
-        }.orEmpty()
-        val storedModel = storedKind?.let {
-            preferences.getString("${sourcePrefix}model", it.defaultModel) ?: it.defaultModel
-        }.orEmpty()
-        // Older builds copied the global Claude/Anthropic default into a new
-        // DeepSeek Harness profile. Treat that untouched, keyless placeholder
-        // as unconfigured so DeepSeek opens on its own official provider.
-        val legacyClaudeDefaultInDeepSeek = agent == AgentKind.DEEPSEEK_HARNESS &&
-            storedKind == ProviderKind.ANTHROPIC &&
-            !vault.contains(ProviderKind.ANTHROPIC.name) &&
-            storedBaseUrl == ProviderKind.ANTHROPIC.defaultBaseUrl &&
-            storedModel == ProviderKind.ANTHROPIC.defaultModel
-        val kind = when {
-            agent == null -> storedKind ?: ProviderKind.ANTHROPIC
-            agent == AgentKind.DEEPSEEK_HARNESS && (!hasAgentProfile || legacyClaudeDefaultInDeepSeek) -> ProviderKind.DEEPSEEK
-            storedKind != null && storedKind in providersForAgent(agent) -> storedKind
-            agent == AgentKind.DEEPSEEK_HARNESS -> ProviderKind.DEEPSEEK
-            else -> ProviderKind.ANTHROPIC
-        }
-        val useStoredValues = storedKind == kind
-        val savedModel = if (useStoredValues) {
-            preferences.getString("${sourcePrefix}model", kind.defaultModel) ?: kind.defaultModel
-        } else {
-            kind.defaultModel
-        }
-        // DeepSeek retired its legacy alias. Migrate only DeepSeek profiles so
-        // custom and gateway providers keep their independently selected model.
-        val model = if (
-            kind == ProviderKind.DEEPSEEK &&
-            savedModel in setOf("deepseek-chat", "deepseek-reasoner")
-        ) {
-            kind.defaultModel.also {
-                preferences.edit().putString("${sourcePrefix}model", it).apply()
-            }
-        } else {
-            savedModel
-        }
-        val baseUrl = if (useStoredValues) {
-            preferences.getString("${sourcePrefix}base_url", kind.defaultBaseUrl) ?: kind.defaultBaseUrl
-        } else {
-            kind.defaultBaseUrl
-        }
-        return ProviderProfile(
-            kind = kind,
-            baseUrl = baseUrl,
-            customHeaders = if (agent == AgentKind.CLAUDE_CODE && kind == ProviderKind.CUSTOM) {
-                loadClaudeCustomHeaders(vault, baseUrl)
-            } else {
-                ""
-            },
-            model = model,
-            hasSecret = vault.contains(kind.name),
-            dshApi = if (useStoredValues) {
-                preferences.getString("${sourcePrefix}dsh_api", defaultDshApiForProvider(kind))
-                    ?: defaultDshApiForProvider(kind)
-            } else {
-                defaultDshApiForProvider(kind)
-            },
-            openRouterProviderOrder = if (useStoredValues) {
-                preferences.getString("${sourcePrefix}openrouter_order", "").orEmpty()
-            } else {
-                ""
-            },
-            openRouterAllowFallbacks = if (useStoredValues) {
-                preferences.getBoolean("${sourcePrefix}openrouter_allow_fallbacks", true)
-            } else {
-                true
-            },
-        )
-    }
-
-    private fun providerPrefix(agent: AgentKind): String = "provider_${agent.stableId.replace('-', '_')}_"
 
     fun saveProjects(projects: List<Project>) {
         val arr = JSONArray()
@@ -639,8 +512,6 @@ class AppPreferences(private val context: Context) {
             "background_setup_complete",
             "last_app_update_check_millis",
             "debug_update_manifest_url",
-            "test_provider_defaults_version",
-            "dsh_version",
             "whats_new_seen_code",
             "backup_feature_seen",
         )

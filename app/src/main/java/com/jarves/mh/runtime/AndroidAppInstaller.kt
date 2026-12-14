@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
 import androidx.core.content.FileProvider
+import com.jarves.mh.BuildConfig
 import com.jarves.mh.R
 import com.jarves.mh.ui.AppStrings
 import java.io.File
@@ -109,10 +110,10 @@ object AndroidAppInstaller {
         return operationId
     }
 
-    const val ACTION_INSTALL_RESULT = "com.jarves.mh.action.APK_INSTALL_RESULT"
-    const val EXTRA_APK_FINGERPRINT = "com.jarves.mh.extra.APK_FINGERPRINT"
-    const val EXTRA_OPERATION_ID = "com.jarves.mh.extra.OPERATION_ID"
-    const val EXTRA_LAUNCH_AFTER_INSTALL = "com.jarves.mh.extra.LAUNCH_AFTER_INSTALL"
+    val ACTION_INSTALL_RESULT = "${BuildConfig.APPLICATION_ID}.action.APK_INSTALL_RESULT"
+    val EXTRA_APK_FINGERPRINT = "${BuildConfig.APPLICATION_ID}.extra.APK_FINGERPRINT"
+    val EXTRA_OPERATION_ID = "${BuildConfig.APPLICATION_ID}.extra.OPERATION_ID"
+    val EXTRA_LAUNCH_AFTER_INSTALL = "${BuildConfig.APPLICATION_ID}.extra.LAUNCH_AFTER_INSTALL"
 
     internal fun publish(event: AndroidInstallEvent) {
         _events.tryEmit(event)

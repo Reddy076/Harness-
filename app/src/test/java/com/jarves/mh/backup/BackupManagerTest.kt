@@ -51,7 +51,7 @@ class BackupManagerTest {
         dir.write("chats/p1/index.json", "[]")
         dir.write("runtime/ubuntu/root/.gitconfig", "[user]\n name = me")
         dir.write("runtime/ubuntu/root/.config/gh/hosts.yml", "token: x")
-        dir.write("runtime/ubuntu/root/.claude/cache/big.bin", "cache")
+        dir.write("runtime/ubuntu/root/.gemini/cache/big.bin", "cache")
         dir.write("runtime/ubuntu/root/.bash_history", "not backed up")
         val stores = FakeStores(
             prefs = projectsPrefs("p1", "p2"),
@@ -92,7 +92,7 @@ class BackupManagerTest {
         assertTrue(File(target, "chats/p1/index.json").isFile)
         assertEquals("[user]\n name = me", File(target, "runtime/ubuntu/root/.gitconfig").readText())
         assertTrue(File(target, "runtime/ubuntu/root/.config/gh/hosts.yml").isFile)
-        assertFalse(File(target, "runtime/ubuntu/root/.claude/cache").exists())
+        assertFalse(File(target, "runtime/ubuntu/root/.gemini/cache").exists())
         assertFalse(File(target, "runtime/ubuntu/root/.bash_history").exists())
         assertEquals("sk-1", targetStores.secrets.getJSONArray("ANTHROPIC").getJSONObject(0).getString("secret"))
         assertEquals(listOf("old", "p1", "p2"), projectIds(targetStores))

@@ -9,6 +9,7 @@ import android.content.Intent
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import com.jarves.mh.BuildConfig
 import com.jarves.mh.MainActivity
 import com.jarves.mh.R
 import com.jarves.mh.data.AppPreferences
@@ -268,7 +269,7 @@ class RuntimeSetupService : Service() {
                 .toSet()
             val agent = runCatching {
                 com.jarves.mh.model.AgentKind.valueOf(intent?.getStringExtra(EXTRA_AGENT).orEmpty())
-            }.getOrDefault(com.jarves.mh.model.AgentKind.CLAUDE_CODE)
+            }.getOrDefault(com.jarves.mh.model.AgentKind.ANTIGRAVITY)
             RuntimeSetupController.begin(this)
             installJob = scope.launch {
                 try {
@@ -356,7 +357,7 @@ class RuntimeSetupService : Service() {
     private fun acquireWakeLock() {
         if (wakeLock?.isHeld == true) return
         wakeLock = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "com.jarves.mh:runtime-setup")
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "${BuildConfig.APPLICATION_ID}:runtime-setup")
             .apply { acquire(MAX_WAKE_LOCK_MS) }
     }
 
@@ -374,8 +375,8 @@ class RuntimeSetupService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        const val ACTION_START = "com.jarves.mh.START_SETUP"
-        const val ACTION_STOP = "com.jarves.mh.STOP_SETUP"
+        val ACTION_START = "${BuildConfig.APPLICATION_ID}.START_SETUP"
+        val ACTION_STOP = "${BuildConfig.APPLICATION_ID}.STOP_SETUP"
         const val EXTRA_STACKS = "selected_stacks"
         const val EXTRA_AGENT = "selected_agent"
         private const val CHANNEL_ID = "runtime-setup"

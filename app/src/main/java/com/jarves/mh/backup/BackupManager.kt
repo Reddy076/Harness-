@@ -381,8 +381,6 @@ class BackupManager(
             ".gitconfig",
             ".git-credentials",
             ".ssh",
-            ".claude",
-            ".claude.json",
             ".gemini/antigravity-cli/antigravity-oauth-token",
             ".bashrc",
             ".profile",

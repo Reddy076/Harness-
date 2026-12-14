@@ -20,7 +20,7 @@ internal suspend fun testMcpConnection(context: Context, server: ManagedMcpServe
             context.assets.open("mcp/probe.cjs").use { input ->
                 File(job, "probe.cjs").outputStream().use { input.copyTo(it) }
             }
-            val config = checkNotNull(nativeMcpConfig(AgentKind.CLAUDE_CODE, server.config))
+            val config = checkNotNull(nativeMcpConfig(AgentKind.ANTIGRAVITY, server.config))
             File(job, "server.json").writeText(config.toString())
             val output = File(job, "output")
             val process = installer.process(

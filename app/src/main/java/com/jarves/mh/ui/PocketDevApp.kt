@@ -224,8 +224,6 @@ import com.jarves.mh.model.ChangeItem
 import com.jarves.mh.model.ChatMessage
 import com.jarves.mh.model.ChatAttachment
 import com.jarves.mh.model.DevStack
-import com.jarves.mh.model.DEEPSEEK_HARNESS_PROVIDERS
-import com.jarves.mh.model.DSH_PROTOCOL_PROVIDERS
 import com.jarves.mh.model.DiffLine
 import com.jarves.mh.model.DiffLineType
 import com.jarves.mh.model.Project
@@ -233,10 +231,6 @@ import com.jarves.mh.model.ProjectKind
 import com.jarves.mh.model.ProjectType
 import com.jarves.mh.model.AndroidTemplate
 import com.jarves.mh.model.ProjectChat
-import com.jarves.mh.model.ProviderKind
-import com.jarves.mh.model.ProviderProfile
-import com.jarves.mh.model.inferredDshApiForUrl
-import com.jarves.mh.model.providersForAgent
 import com.jarves.mh.model.ToolRequest
 import com.jarves.mh.model.WorkspaceEntry
 import com.jarves.mh.model.projectSlug
@@ -260,9 +254,6 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
-import com.jarves.mh.network.ConnectionValidation
-import com.jarves.mh.network.DiscoveredModel
-import com.jarves.mh.network.ModelDiscoveryResult
 import com.jarves.mh.network.GitHubRepository
 import com.jarves.mh.ui.theme.PocketBlue
 import com.jarves.mh.ui.theme.PocketGreen
@@ -280,6 +271,10 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.CompositionLocalProvider
 import com.jarves.mh.R
 import com.jarves.mh.network.ReaTarget
+import com.jarves.mh.runtime.DiscoveredSlashSkill
+import com.jarves.mh.runtime.NativeSlashAction
+import com.jarves.mh.runtime.SlashCommandRegistry
+import com.jarves.mh.runtime.SlashInvocation
 import com.jarves.mh.ui.theme.AppLanguage
 import com.jarves.mh.ui.theme.AppThemeMode
 import androidx.compose.material.icons.filled.SmartToy
@@ -299,6 +294,7 @@ private enum class WorkspaceTab(@StringRes val labelRes: Int, val icon: ImageVec
     PREVIEW(R.string.tab_preview, Icons.Default.Preview),
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -314,6 +310,7 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
     val navigationState = rememberSaveableStateHolder()
     var showSkills by rememberSaveable { mutableStateOf(false) }
     var showMcpServers by rememberSaveable { mutableStateOf(false) }
+    var showAgentConfig by rememberSaveable { mutableStateOf(false) }
     val activeProjectId = state.activeProject?.id
     var draftSkill by rememberSaveable(activeProjectId, state.activeChatId) { mutableStateOf<String?>(null) }
     when {
@@ -340,13 +337,11 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
             )
         state.startupStage == StartupStage.SETUP_REQUIRED -> RuntimeSetupPromptScreen(
             selectedStacks = state.selectedDevStacks,
-            selectedAgent = state.agentKind,
             themeMode = state.themeMode,
             currentLanguageCode = state.languageCode,
             onSetLanguage = viewModel::setLanguage,
             onToggleTheme = viewModel::toggleTheme,
             onToggleStack = viewModel::toggleDevStack,
-            onSelectAgent = viewModel::selectAgent,
             onDownload = viewModel::startRuntimeSetup,
         )
         state.startupStage == StartupStage.INSTALLING && state.showDetailedSetupProgress ->
@@ -369,7 +364,7 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
             onToggleTheme = viewModel::toggleTheme,
             onRetry = viewModel::retryStartup,
         )
-        state.startupStage == StartupStage.MODEL_SETUP && state.agentKind == AgentKind.ANTIGRAVITY ->
+        state.startupStage == StartupStage.MODEL_SETUP ->
             AntigravityOnboardingScreen(
                 state = state,
                 currentLanguageCode = state.languageCode,
@@ -378,24 +373,8 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onSubmitCode = viewModel::submitAntigravityCode,
                 onContinue = viewModel::finishAntigravityOnboarding,
                 onSkip = viewModel::skipOnboarding,
-                onSelectAgent = viewModel::chooseOnboardingAgent,
                 onToggleTheme = viewModel::toggleTheme,
             )
-        state.startupStage == StartupStage.MODEL_SETUP -> ProviderSetupScreen(
-            initial = state.provider,
-            onboarding = true,
-            agentKind = state.agentKind,
-            initialStep = 1,
-            currentLanguageCode = state.languageCode,
-            onSetLanguage = viewModel::setLanguage,
-            onSave = viewModel::finishOnboarding,
-            onSkip = viewModel::skipOnboarding,
-            onDiscover = viewModel::discoverModels,
-            onValidate = viewModel::validateProvider,
-            onSelectAgent = viewModel::chooseOnboardingAgent,
-            onToggleTheme = viewModel::toggleTheme,
-            themeMode = state.themeMode,
-        )
         state.startupStage == StartupStage.READY && !state.backgroundSetupComplete ->
             BackgroundTaskSetupScreen(
                 currentLanguageCode = state.languageCode,
@@ -410,6 +389,39 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
             onBack = { showSkills = false },
             onSkillUninstalled = { name -> if (draftSkill == name) draftSkill = null },
         )
+        showAgentConfig -> {
+            BackHandler { showAgentConfig = false }
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = { Text(stringResource(R.string.tab_agent)) },
+                        navigationIcon = {
+                            IconButton(onClick = { showAgentConfig = false }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_close))
+                            }
+                        },
+                    )
+                },
+            ) { innerPadding ->
+                Box(Modifier.fillMaxSize().padding(innerPadding)) {
+                    AgentScreen(
+                        state = state,
+                        onPing = viewModel::pingApi,
+                        onInstallAgent = viewModel::installAgent,
+                        onCheckAgentUpdates = viewModel::checkAgentUpdates,
+                        onUpdateAgent = viewModel::updateAgent,
+                        onStartAntigravityLogin = viewModel::startAntigravityLogin,
+                        onSubmitAntigravityCode = viewModel::submitAntigravityCode,
+                        onLogoutAntigravity = viewModel::logoutAntigravity,
+                        onRefreshAntigravityModels = viewModel::refreshAntigravityModels,
+                        onSetAntigravityModel = viewModel::setAntigravityModel,
+                        onSetAntigravityEffort = viewModel::setAntigravityEffort,
+                        onSetAntigravityMode = viewModel::setAntigravityMode,
+                        onOpenMcpServers = { showMcpServers = true },
+                    )
+                }
+            }
+        }
         state.readOnlyProject != null -> ReadOnlyProjectScreen(
             state = state,
             onBack = viewModel::closeReadOnlyProject,
@@ -492,6 +504,31 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onCancelAndroidBuild = viewModel::cancelAndroidBuild,
                 onCleanAndroid = viewModel::cleanAndroidProject,
                 onInstallAndroidTools = { viewModel.installDevStack(DevStack.ANDROID) },
+                onOpenSkills = { showSkills = true },
+                onOpenMcpServers = { showMcpServers = true },
+                onOpenConfig = { showAgentConfig = true },
+                onSetAntigravityModel = viewModel::setAntigravityModel,
+                onSetAntigravityEffort = viewModel::setAntigravityEffort,
+                onRefreshAntigravityModels = viewModel::refreshAntigravityModels,
+                onSetAntigravityMode = viewModel::setAntigravityMode,
+                onLogoutAntigravity = viewModel::logoutAntigravity,
+                onForkChat = viewModel::forkActiveChat,
+                onRewindChat = viewModel::rewindChatToMessage,
+                onOpenUsageSheet = viewModel::openAntigravityUsageSheet,
+                onRefreshUsageSheet = viewModel::refreshAntigravityUsage,
+                onDismissUsageSheet = viewModel::dismissAntigravityUsageSheet,
+                onOpenChangelogSheet = viewModel::openAntigravityChangelogSheet,
+                onRefreshChangelogSheet = viewModel::refreshAntigravityChangelog,
+                onDismissChangelogSheet = viewModel::dismissAntigravityChangelogSheet,
+                onOpenInteractivePty = viewModel::openAntigravityInteractiveCli,
+                onSendPtyBytes = viewModel::sendAntigravityPtyBytes,
+                onInterruptPty = viewModel::interruptAntigravityPty,
+                onCloseInteractivePty = viewModel::closeAntigravityInteractiveCli,
+                onBuildMarkdownExport = viewModel::buildActiveChatMarkdownExport,
+                onSaveMarkdownExport = viewModel::saveActiveChatTranscriptToWorkspace,
+                activeConversationId = viewModel.activeConversationIdForDisplay(),
+                discoverSlashSkills = viewModel::discoverCurrentSlashSkills,
+                configuredMcpCount = viewModel.configuredMcpServerCount(),
             )
         }
         else -> navigationState.SaveableStateProvider("root") {
@@ -514,22 +551,10 @@ private fun AntigravityOnboardingScreen(
     onSubmitCode: (String) -> Unit,
     onContinue: () -> Unit,
     onSkip: () -> Unit,
-    onSelectAgent: (AgentKind) -> Unit,
     onToggleTheme: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
     var code by rememberSaveable { mutableStateOf("") }
-    var showAgentPicker by rememberSaveable { mutableStateOf(false) }
-    if (showAgentPicker) {
-        AgentSwitchSheet(
-            selected = AgentKind.ANTIGRAVITY,
-            onSelect = { agent ->
-                showAgentPicker = false
-                onSelectAgent(agent)
-            },
-            onDismiss = { showAgentPicker = false },
-        )
-    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -604,7 +629,15 @@ private fun AntigravityOnboardingScreen(
                     }
                 }
             }
-            OnboardingSecondaryActions(onChangeAgent = { showAgentPicker = true }, onSkip = onSkip)
+            if (onSkip != null) {
+                TextButton(
+                    onClick = onSkip,
+                    modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 36.dp),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+                ) {
+                    Text(stringResource(R.string.provider_skip_setup_later), fontSize = 12.sp)
+                }
+            }
             Surface(color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f), shape = RoundedCornerShape(14.dp)) {
                 Text(
                     stringResource(R.string.ws_agy_auto_approval_warning),
@@ -1164,13 +1197,11 @@ private fun getDevStackVisuals(stack: DevStack): DevStackVisuals = when (stack) 
 @Composable
 private fun RuntimeSetupPromptScreen(
     selectedStacks: Set<DevStack>,
-    selectedAgent: AgentKind = AgentKind.CLAUDE_CODE,
     themeMode: AppThemeMode = AppThemeMode.DARK,
     currentLanguageCode: String = "system",
     onSetLanguage: (String) -> Unit = {},
     onToggleTheme: () -> Unit = {},
     onToggleStack: (DevStack) -> Unit,
-    onSelectAgent: (AgentKind) -> Unit = {},
     onDownload: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1466,22 +1497,13 @@ private fun RuntimeSetupPromptScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Column {
-                        AgentKind.entries.forEachIndexed { index, agent ->
-                            AgentChoiceRow(
-                                agent = agent,
-                                title = stringResource(agent.titleRes()),
-                                subtitle = stringResource(agent.subtitleRes()),
-                                recommendedLabel = stringResource(R.string.agent_recommended),
-                                selected = selectedAgent == agent,
-                                onClick = { onSelectAgent(agent) },
-                            )
-                            if (index != AgentKind.entries.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = 62.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                )
-                            }
-                        }
+                        AgentChoiceRow(
+                            agent = AgentKind.ANTIGRAVITY,
+                            title = stringResource(AgentKind.ANTIGRAVITY.titleRes()),
+                            subtitle = stringResource(AgentKind.ANTIGRAVITY.subtitleRes()),
+                            selected = true,
+                            onClick = {},
+                        )
                     }
                 }
                 Text(
@@ -1521,7 +1543,7 @@ private fun RuntimeSetupPromptScreen(
                     Icon(Icons.Default.Storage, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(7.dp))
                     Text(
-                        toolchainDownloadSummary(selectedStacks, selectedAgent),
+                        toolchainDownloadSummary(selectedStacks),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 11.sp,
                     )
@@ -1571,8 +1593,6 @@ private fun RuntimeSetupPromptScreen(
 }
 
 private const val CORE_RUNTIME_DOWNLOAD_MB = 69
-private const val CLAUDE_RUNTIME_DOWNLOAD_MB = 72
-private const val DSH_RUNTIME_DOWNLOAD_MB = 27
 private const val AGY_RUNTIME_DOWNLOAD_MB = 40
 private const val PYTHON_RUNTIME_DOWNLOAD_MB = 55
 private const val ANDROID_RUNTIME_DOWNLOAD_MB = 570
@@ -1610,14 +1630,10 @@ private fun stackDownloadLabel(stack: DevStack): String = when {
 }
 
 @Composable
-private fun toolchainDownloadSummary(selected: Set<DevStack>, agent: AgentKind): String {
+private fun toolchainDownloadSummary(selected: Set<DevStack>): String {
     if (BuildConfig.OFFLINE_RUNTIME_BUNDLES) return stringResource(R.string.ws_bundles_included_offline)
     val total = CORE_RUNTIME_DOWNLOAD_MB +
-        when (agent) {
-            AgentKind.CLAUDE_CODE -> CLAUDE_RUNTIME_DOWNLOAD_MB
-            AgentKind.DEEPSEEK_HARNESS -> DSH_RUNTIME_DOWNLOAD_MB
-            AgentKind.ANTIGRAVITY -> AGY_RUNTIME_DOWNLOAD_MB
-        } +
+        AGY_RUNTIME_DOWNLOAD_MB +
         (if (DevStack.PYTHON in selected) PYTHON_RUNTIME_DOWNLOAD_MB else 0) +
         (if (DevStack.ANDROID in selected) ANDROID_RUNTIME_DOWNLOAD_MB else 0)
     val laterPackages = selected.intersect(setOf(DevStack.CPP, DevStack.PHP))
@@ -1698,20 +1714,11 @@ private fun AgentChoiceRow(
     agent: AgentKind,
     title: String,
     subtitle: String,
-    recommendedLabel: String,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val accent = when (agent) {
-        AgentKind.CLAUDE_CODE -> Color(0xFFD97757)
-        AgentKind.DEEPSEEK_HARNESS -> Color(0xFF4D6BFE)
-        AgentKind.ANTIGRAVITY -> Color(0xFF4285F4)
-    }
-    val mark = when (agent) {
-        AgentKind.CLAUDE_CODE -> "CC"
-        AgentKind.DEEPSEEK_HARNESS -> "DS"
-        AgentKind.ANTIGRAVITY -> "AG"
-    }
+    val accent = Color(0xFF4285F4)
+    val mark = "AG"
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1738,23 +1745,6 @@ private fun AgentChoiceRow(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 13.sp,
                 )
-                if (agent == AgentKind.DEEPSEEK_HARNESS) {
-                    Spacer(Modifier.width(7.dp))
-                    Surface(
-                        color = PocketOrange.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(50),
-                    ) {
-                        Text(
-                            recommendedLabel,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            color = PocketOrange,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
             }
             Spacer(Modifier.height(1.dp))
             Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1773,72 +1763,6 @@ private fun AgentChoiceRow(
             contentAlignment = Alignment.Center,
         ) {
             if (selected) Box(Modifier.size(9.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AgentSwitchSheet(
-    selected: AgentKind,
-    onSelect: (AgentKind) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    // Resolve text before entering ModalBottomSheet. Dialog windows can expose
-    // the activity's base resources instead of our dynamically localized context.
-    val localizedContext = LocalContext.current
-    val sheetTitle = localizedContext.getString(R.string.agent_choose_title)
-    val sheetDescription = localizedContext.getString(R.string.agent_choose_desc)
-    val recommendedLabel = localizedContext.getString(R.string.agent_recommended)
-    val agentLabels = AgentKind.entries.associateWith { agent ->
-        localizedContext.getString(agent.titleRes()) to
-            localizedContext.getString(agent.subtitleRes())
-    }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-        ) {
-            Text(
-                sheetTitle,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                sheetDescription,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 13.sp,
-            )
-            Spacer(Modifier.height(16.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Column {
-                    AgentKind.entries.forEachIndexed { index, agent ->
-                        val labels = agentLabels.getValue(agent)
-                        AgentChoiceRow(
-                            agent = agent,
-                            title = labels.first,
-                            subtitle = labels.second,
-                            recommendedLabel = recommendedLabel,
-                            selected = agent == selected,
-                            onClick = { onSelect(agent) },
-                        )
-                        if (index != AgentKind.entries.lastIndex) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(start = 62.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                            )
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -2578,18 +2502,7 @@ private fun RootScreenHost(
                 )
                 RootScreen.AGENT -> AgentScreen(
                     state = state,
-                    onSaveProvider = { profile, key ->
-                        viewModel.updateProvider(profile, key)
-                    },
-                    onDiscoverModels = viewModel::discoverModels,
-                    onValidateProvider = viewModel::validateProvider,
                     onPing = viewModel::pingApi,
-                    getSavedApiKey = viewModel::getSavedApiKey,
-                    getSavedApiKeys = viewModel::getSavedApiKeys,
-                    onAddApiKey = viewModel::addApiKey,
-                    onActivateApiKey = viewModel::activateApiKey,
-                    onRemoveApiKey = viewModel::removeApiKey,
-                    onSelectAgent = viewModel::selectAgent,
                     onInstallAgent = viewModel::installAgent,
                     onCheckAgentUpdates = viewModel::checkAgentUpdates,
                     onUpdateAgent = viewModel::updateAgent,
@@ -2599,6 +2512,7 @@ private fun RootScreenHost(
                     onRefreshAntigravityModels = viewModel::refreshAntigravityModels,
                     onSetAntigravityModel = viewModel::setAntigravityModel,
                     onSetAntigravityEffort = viewModel::setAntigravityEffort,
+                    onSetAntigravityMode = viewModel::setAntigravityMode,
                     onOpenMcpServers = onOpenMcpServers,
                 )
                 RootScreen.SETTINGS -> SettingsScreen(
@@ -2607,31 +2521,11 @@ private fun RootScreenHost(
                     onOpenMcpServers = onOpenMcpServers,
                     showBackupDot = !state.backupFeatureSeen,
                     onBackupOpened = viewModel::markBackupFeatureSeen,
-                    onSaveProvider = { profile, key ->
-                        viewModel.updateProvider(profile, key)
-                    },
-                    onDiscoverModels = viewModel::discoverModels,
-                    onValidateProvider = viewModel::validateProvider,
                     onSetThemeMode = viewModel::setThemeMode,
                     onSetLanguage = viewModel::setLanguage,
-                    onPing = viewModel::pingApi,
                     onClearTerminal = viewModel::clearTerminal,
-                    getSavedApiKey = viewModel::getSavedApiKey,
-                    getSavedApiKeys = viewModel::getSavedApiKeys,
-                    onAddApiKey = viewModel::addApiKey,
-                    onActivateApiKey = viewModel::activateApiKey,
-                    onRemoveApiKey = viewModel::removeApiKey,
                     onInstallDevStack = viewModel::installDevStack,
                     onRemoveDevStack = viewModel::removeDevStack,
-                    onInstallAgent = viewModel::installAgent,
-                    onCheckAgentUpdates = viewModel::checkAgentUpdates,
-                    onUpdateAgent = viewModel::updateAgent,
-                    onStartAntigravityLogin = viewModel::startAntigravityLogin,
-                    onSubmitAntigravityCode = viewModel::submitAntigravityCode,
-                    onLogoutAntigravity = viewModel::logoutAntigravity,
-                    onRefreshAntigravityModels = viewModel::refreshAntigravityModels,
-                    onSetAntigravityModel = viewModel::setAntigravityModel,
-                    onSetAntigravityEffort = viewModel::setAntigravityEffort,
                     initialDebugUpdateManifestUrl = viewModel.debugUpdateManifestUrl(),
                     onSetDebugUpdateManifestUrl = viewModel::setDebugUpdateManifestUrl,
                     onClearDebugUpdateManifestUrl = viewModel::clearDebugUpdateManifestUrl,
@@ -2742,188 +2636,6 @@ private fun QuickTerminalSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ProviderSetupScreen(
-    initial: ProviderProfile,
-    onboarding: Boolean,
-    agentKind: AgentKind = AgentKind.CLAUDE_CODE,
-    initialStep: Int = if (onboarding) 0 else 1,
-    onBack: (() -> Unit)? = null,
-    currentLanguageCode: String = "system",
-    onSetLanguage: ((String) -> Unit)? = null,
-    onSave: (ProviderProfile, String) -> Unit,
-    // Onboarding only: finish first run without a provider; it can be configured later in Settings.
-    onSkip: (() -> Unit)? = null,
-    onDiscover: suspend (ProviderProfile, String) -> ModelDiscoveryResult,
-    onValidate: suspend (ProviderProfile, String, List<DiscoveredModel>) -> ConnectionValidation,
-    onSelectAgent: (AgentKind) -> Unit,
-    onToggleTheme: (() -> Unit)? = null,
-    themeMode: AppThemeMode = AppThemeMode.DARK,
-) {
-    val context = LocalContext.current
-    var step by rememberSaveable { mutableIntStateOf(initialStep) }
-    var selected by rememberSaveable { mutableStateOf(initial.kind) }
-    var baseUrl by rememberSaveable { mutableStateOf(initial.baseUrl.ifBlank { initial.kind.defaultBaseUrl }) }
-    var model by rememberSaveable { mutableStateOf(initial.model.ifBlank { initial.kind.defaultModel }) }
-    var dshApi by rememberSaveable { mutableStateOf(initial.dshApi.ifBlank { "anthropic-messages" }) }
-    var customHeaders by remember(agentKind, initial.customHeaders) { mutableStateOf(initial.customHeaders) }
-    var apiKey by rememberSaveable { mutableStateOf("") }
-    var showAgentPicker by rememberSaveable { mutableStateOf(false) }
-
-    if (showAgentPicker) {
-        AgentSwitchSheet(
-            selected = agentKind,
-            onSelect = { agent ->
-                showAgentPicker = false
-                onSelectAgent(agent)
-            },
-            onDismiss = { showAgentPicker = false },
-        )
-    }
-
-    val handleBack: (() -> Unit)? = when {
-        step > 1 -> { { step = 1 } }
-        onBack != null -> onBack
-        else -> null
-    }
-
-    if (handleBack != null) {
-        BackHandler(onBack = handleBack)
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(if (onboarding) R.string.setup_mobile_harness else R.string.provider_setup_settings_title)) },
-                navigationIcon = {
-                    if (handleBack != null) {
-                        IconButton(onClick = handleBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
-                        }
-                    }
-                },
-                actions = {
-                    if (onSetLanguage != null) {
-                        LanguagePickerAction(
-                            currentLanguageCode = currentLanguageCode,
-                            onSelectLanguage = onSetLanguage,
-                        )
-                    }
-                    if (onToggleTheme != null) {
-                        IconButton(onClick = onToggleTheme) {
-                            Icon(
-                                if (themeMode == AppThemeMode.DARK) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                contentDescription = stringResource(R.string.theme_toggle),
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-            )
-        },
-    ) { padding ->
-        Column(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp),
-        ) {
-            if (onboarding) StepDots(step)
-            Spacer(Modifier.height(16.dp))
-            when (step) {
-                0 -> DeviceCheckStep(context, onContinue = { step = 1 })
-                1 -> ProviderChoiceStep(
-                    selected = selected,
-                    agentKind = agentKind,
-                    onSelected = {
-                        if (selected != it) {
-                            selected = it
-                            baseUrl = it.defaultBaseUrl
-                            model = it.defaultModel
-                            customHeaders = ""
-                            apiKey = ""
-                        }
-                    },
-                    onContinue = { step = 2 },
-                    onChangeAgent = { showAgentPicker = true },
-                    onSkip = onSkip,
-                )
-                else -> ProviderCredentialsStep(
-                    provider = selected,
-                    agentKind = agentKind,
-                    baseUrl = baseUrl,
-                    model = model,
-                    dshApi = dshApi,
-                    apiKey = apiKey,
-                    customHeaders = customHeaders,
-                    onCustomHeaders = { customHeaders = it },
-                    onBaseUrl = {
-                        baseUrl = it
-                        customHeaders = ""
-                        if (agentKind == AgentKind.DEEPSEEK_HARNESS && selected == ProviderKind.CUSTOM) {
-                            dshApi = inferredDshApiForUrl(it)
-                        }
-                    },
-                    onModel = { model = it },
-                    onDshApi = { dshApi = it },
-                    onApiKey = { apiKey = it },
-                    hasStoredSecret = initial.kind == selected && initial.hasSecret,
-                    onDiscover = {
-                        val url = if (selected.fixedBaseUrl) selected.defaultBaseUrl else baseUrl.trim()
-                        onDiscover(ProviderProfile(selected, url, model.trim(), dshApi = dshApi, customHeaders = customHeaders), apiKey)
-                    },
-                    onValidate = { models ->
-                        val url = if (selected.fixedBaseUrl) selected.defaultBaseUrl else baseUrl.trim()
-                        onValidate(ProviderProfile(selected, url, model.trim(), dshApi = dshApi, customHeaders = customHeaders), apiKey, models)
-                    },
-                    onSave = {
-                        val url = if (selected.fixedBaseUrl) selected.defaultBaseUrl else baseUrl.trim()
-                        onSave(ProviderProfile(selected, url, model.trim(), dshApi = dshApi, customHeaders = customHeaders), apiKey)
-                    },
-                    onChangeAgent = { showAgentPicker = true },
-                    onSkip = onSkip,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DshApiProtocolPicker(selected: String, onSelected: (String) -> Unit) {
-    val options = listOf("anthropic-messages", "openai-completions", "openai-responses")
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            stringResource(R.string.provider_gateway_protocol),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 12.sp,
-        )
-        options.forEach { option ->
-            Row(
-                modifier = Modifier.fillMaxWidth().clickable { onSelected(option) }.padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(19.dp)
-                        .border(
-                            width = if (selected == option) 2.dp else 1.dp,
-                            color = if (selected == option) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                            shape = CircleShape,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (selected == option) Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
-                }
-                Spacer(Modifier.width(10.dp))
-                Text(option, fontSize = 13.sp)
-            }
-        }
-        Text(
-            stringResource(R.string.provider_gateway_protocol_help),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 11.sp,
-        )
-    }
-}
-
 @Composable
 private fun StepDots(step: Int) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2932,701 +2644,6 @@ private fun StepDots(step: Int) {
                 Modifier.height(5.dp).weight(1f)
                     .background(if (index <= step) PocketOrange else MaterialTheme.colorScheme.outlineVariant, CircleShape),
             )
-        }
-    }
-}
-
-@Composable
-private fun DeviceCheckStep(context: Context, onContinue: () -> Unit) {
-    val activityManager = context.getSystemService(ActivityManager::class.java)
-    val memoryInfo = remember { ActivityManager.MemoryInfo().also(activityManager::getMemoryInfo) }
-    val totalRamGb = memoryInfo.totalMem.toDouble() / 1_073_741_824.0
-    val totalRamLabel = String.format(java.util.Locale.US, "%.1f", totalRamGb)
-    val arm64 = supportsArm64Runtime(Build.SUPPORTED_ABIS, System.getProperty("os.arch"))
-    val compatible = arm64
-    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        BrandMark()
-        Text(stringResource(R.string.provider_device_title), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text(stringResource(R.string.provider_device_desc), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        CheckRow(Icons.Default.Memory, stringResource(R.string.provider_memory), stringResource(R.string.provider_memory_mode, totalRamLabel, stringResource(if (totalRamGb >= 7.5) R.string.provider_full_mode else R.string.provider_lite_mode)), true)
-        CheckRow(Icons.Default.Code, stringResource(R.string.runtime_setup_processor), Build.SUPPORTED_ABIS.firstOrNull() ?: stringResource(R.string.provider_unknown), arm64)
-        CheckRow(Icons.Default.Storage, "Android", stringResource(R.string.provider_android_version, Build.VERSION.RELEASE), true)
-        Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(16.dp)) {
-            Text(
-                stringResource(R.string.provider_security_warning),
-                modifier = Modifier.padding(16.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Button(onClick = onContinue, enabled = compatible, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-            Text(stringResource(if (compatible) R.string.provider_continue else R.string.runtime_setup_device_not_supported))
-        }
-    }
-}
-
-@Composable
-private fun CheckRow(icon: ImageVector, title: String, value: String, passed: Boolean) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-            Icon(icon, null, Modifier.padding(11.dp).size(22.dp), tint = if (passed) PocketGreen else MaterialTheme.colorScheme.error)
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.SemiBold)
-            Text(value, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-        }
-        Icon(if (passed) Icons.Default.Check else Icons.Default.Warning, null, tint = if (passed) PocketGreen else MaterialTheme.colorScheme.error)
-    }
-}
-
-@Composable
-private fun ProviderChoiceStep(
-    selected: ProviderKind,
-    agentKind: AgentKind,
-    onSelected: (ProviderKind) -> Unit,
-    onContinue: () -> Unit,
-    onChangeAgent: () -> Unit,
-    onSkip: (() -> Unit)? = null,
-) {
-    val visibleProviders = remember(agentKind) { providersForAgent(agentKind) }
-    Column(Modifier.fillMaxHeight()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                stringResource(R.string.provider_step_of, 2, 3),
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                color = PocketOrange,
-                letterSpacing = 1.1.sp,
-            )
-            Spacer(Modifier.weight(1f))
-            Surface(
-                color = PocketGreen.copy(alpha = 0.10f),
-                shape = RoundedCornerShape(50),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Default.Shield, null, tint = PocketGreen, modifier = Modifier.size(12.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text(stringResource(R.string.provider_secure_setup), color = PocketGreen, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Text(stringResource(R.string.provider_connect_ai), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            stringResource(R.string.provider_connect_ai_desc),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 13.sp,
-        )
-        Spacer(Modifier.height(12.dp))
-
-        Surface(
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        ) {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                itemsIndexed(visibleProviders) { index, provider ->
-                    ProviderChoiceRow(
-                        provider = provider,
-                        selected = selected == provider,
-                        onClick = { onSelected(provider) },
-                    )
-                    if (index != visibleProviders.lastIndex) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 68.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                        )
-                    }
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.padding(top = 12.dp, start = 2.dp, end = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Default.Key, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(7.dp))
-            Text(
-                stringResource(R.string.provider_keys_secure),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 11.sp,
-            )
-        }
-        Button(
-            onClick = onContinue,
-            modifier = Modifier.fillMaxWidth().padding(top = 12.dp).height(52.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ),
-        ) {
-            Text(stringResource(R.string.provider_continue), fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(8.dp))
-            Icon(Icons.AutoMirrored.Filled.ArrowForward, null, modifier = Modifier.size(18.dp))
-        }
-        OnboardingSecondaryActions(
-            onChangeAgent = onChangeAgent,
-            onSkip = onSkip,
-            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
-        )
-    }
-}
-
-/** "Use another coding agent" plus, during first run, a quieter skip link directly beneath it. */
-@Composable
-private fun OnboardingSecondaryActions(
-    onChangeAgent: () -> Unit,
-    onSkip: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        TextButton(onClick = onChangeAgent, modifier = Modifier.heightIn(min = 36.dp)) {
-            Text(stringResource(R.string.provider_use_another_agent), fontSize = 12.sp)
-        }
-        if (onSkip != null) {
-            TextButton(
-                onClick = onSkip,
-                modifier = Modifier.heightIn(min = 36.dp),
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-            ) {
-                Text(stringResource(R.string.provider_skip_setup_later), fontSize = 12.sp)
-            }
-        }
-    }
-}
-
-@StringRes
-private fun providerTitleResource(provider: ProviderKind): Int = when (provider) {
-    ProviderKind.CLAUDE -> R.string.provider_title_claude
-    ProviderKind.ANTHROPIC -> R.string.provider_title_anthropic
-    ProviderKind.LLM_ROUTER -> R.string.provider_title_openrouter
-    ProviderKind.DEEPSEEK -> R.string.provider_title_deepseek
-    ProviderKind.KIMI -> R.string.provider_title_kimi
-    ProviderKind.OPENCODE_ZEN -> R.string.provider_title_opencode
-    ProviderKind.OPENCODE_GO -> R.string.provider_title_opencode_go
-    ProviderKind.NVIDIA_NIM -> R.string.provider_title_nvidia
-    ProviderKind.CUSTOM -> R.string.provider_title_custom
-}
-
-@StringRes
-private fun providerSubtitleResource(provider: ProviderKind): Int = when (provider) {
-    ProviderKind.CLAUDE -> R.string.provider_subtitle_claude
-    ProviderKind.ANTHROPIC -> R.string.provider_subtitle_anthropic
-    ProviderKind.LLM_ROUTER -> R.string.provider_subtitle_openrouter
-    ProviderKind.DEEPSEEK -> R.string.provider_subtitle_deepseek
-    ProviderKind.KIMI, ProviderKind.CUSTOM -> R.string.provider_subtitle_anthropic_compatible
-    ProviderKind.OPENCODE_ZEN -> R.string.provider_subtitle_opencode
-    ProviderKind.OPENCODE_GO -> R.string.provider_subtitle_opencode_go
-    ProviderKind.NVIDIA_NIM -> R.string.provider_subtitle_nvidia
-}
-
-@Composable
-private fun ProviderChoiceRow(
-    provider: ProviderKind,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val accent = when (provider) {
-        ProviderKind.CLAUDE -> Color(0xFFD97757)
-        ProviderKind.ANTHROPIC -> Color(0xFFE7A26D)
-        ProviderKind.LLM_ROUTER -> Color(0xFF5B8DEF)
-        ProviderKind.DEEPSEEK -> Color(0xFF4D6BFE)
-        ProviderKind.KIMI -> Color(0xFF8B7CF6)
-        ProviderKind.OPENCODE_ZEN -> Color(0xFF22C55E)
-        ProviderKind.OPENCODE_GO -> Color(0xFF0EA5E9)
-        ProviderKind.NVIDIA_NIM -> Color(0xFF76B900)
-        ProviderKind.CUSTOM -> PocketOrange
-    }
-    val mark = when (provider) {
-        ProviderKind.CLAUDE -> "C"
-        ProviderKind.ANTHROPIC -> "A"
-        ProviderKind.LLM_ROUTER -> "OR"
-        ProviderKind.DEEPSEEK -> "DS"
-        ProviderKind.KIMI -> "K"
-        ProviderKind.OPENCODE_ZEN -> "Z"
-        ProviderKind.OPENCODE_GO -> "GO"
-        ProviderKind.NVIDIA_NIM -> "NV"
-        ProviderKind.CUSTOM -> "<>"
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .background(accent.copy(alpha = 0.15f), RoundedCornerShape(9.dp))
-                .border(1.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(9.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(mark, color = accent, fontSize = if (mark.length > 1) 9.sp else 13.sp, fontWeight = FontWeight.Bold)
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(providerTitleResource(provider)),
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                if (provider.experimental) {
-                    Spacer(Modifier.width(6.dp))
-                    Surface(
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                        shape = RoundedCornerShape(5.dp),
-                    ) {
-                        Text(
-                            stringResource(R.string.provider_beta),
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            fontSize = 8.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(1.dp))
-            Text(
-                stringResource(providerSubtitleResource(provider)),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 10.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Box(
-            modifier = Modifier
-                .size(19.dp)
-                .border(
-                    width = if (selected) 2.dp else 1.dp,
-                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                    shape = CircleShape,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (selected) Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ProviderCredentialsStep(
-    provider: ProviderKind,
-    agentKind: AgentKind = AgentKind.CLAUDE_CODE,
-    baseUrl: String,
-    model: String,
-    dshApi: String = "anthropic-messages",
-    apiKey: String,
-    customHeaders: String,
-    onCustomHeaders: (String) -> Unit,
-    onBaseUrl: (String) -> Unit,
-    onModel: (String) -> Unit,
-    onDshApi: (String) -> Unit = {},
-    onApiKey: (String) -> Unit,
-    hasStoredSecret: Boolean,
-    onDiscover: suspend () -> ModelDiscoveryResult,
-    onValidate: suspend (List<DiscoveredModel>) -> ConnectionValidation,
-    onSave: () -> Unit,
-    onChangeAgent: () -> Unit,
-    onSkip: (() -> Unit)? = null,
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var models by remember(baseUrl) { mutableStateOf(emptyList<DiscoveredModel>()) }
-    var isDiscovering by remember { mutableStateOf(false) }
-    var isValidating by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf<String?>(null) }
-    var statusDetails by remember { mutableStateOf<String?>(null) }
-    var statusOk by remember { mutableStateOf(false) }
-    var showModels by rememberSaveable { mutableStateOf(false) }
-    var modelSearch by rememberSaveable { mutableStateOf("") }
-    val modelSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    // Custom API servers that are self-hosted (llama.cpp, LM Studio…) often need no key.
-    val hasKey = apiKey.isNotBlank() || hasStoredSecret || provider == ProviderKind.CUSTOM
-    val filteredModels = remember(models, modelSearch) {
-        val query = modelSearch.trim()
-        if (query.isEmpty()) models else models.filter {
-            it.id.contains(query, ignoreCase = true) || it.displayName.contains(query, ignoreCase = true)
-        }
-    }
-
-    if (provider == ProviderKind.CLAUDE) {
-        ClaudeSubscriptionCredentialsStep(
-            token = apiKey,
-            hasStoredToken = hasStoredSecret,
-            onToken = onApiKey,
-            onSave = onSave,
-            onChangeAgent = onChangeAgent,
-            onSkip = onSkip,
-        )
-        return
-    }
-
-    fun discoverModels(openWhenReady: Boolean = true) {
-        scope.launch {
-            isDiscovering = true
-            status = null
-            statusDetails = null
-            when (val result = onDiscover()) {
-                is ModelDiscoveryResult.Success -> {
-                    models = result.models
-                    statusOk = true
-                    status = context.getString(R.string.provider_models_found, result.models.size)
-                    if (model.isBlank() && result.models.isNotEmpty()) onModel(result.models.first().id)
-                    if (openWhenReady && result.models.isNotEmpty()) showModels = true
-                }
-                is ModelDiscoveryResult.Failure -> {
-                    statusOk = false
-                    status = result.message
-                    statusDetails = result.providerMessage
-                }
-            }
-            isDiscovering = false
-        }
-    }
-
-    if (showModels) {
-        ModalBottomSheet(
-            onDismissRequest = { showModels = false },
-            sheetState = modelSheetState,
-            containerColor = MaterialTheme.colorScheme.surface,
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().fillMaxHeight(0.82f).padding(horizontal = 20.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.provider_available_models), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text(
-                            stringResource(R.string.provider_models_count, filteredModels.size, models.size),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp,
-                        )
-                    }
-                    IconButton(
-                        onClick = { discoverModels(openWhenReady = false) },
-                        enabled = !isDiscovering,
-                    ) {
-                        if (isDiscovering) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        else Icon(Icons.Default.Refresh, stringResource(R.string.provider_refresh_models))
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
-                OutlinedTextField(
-                    value = modelSearch,
-                    onValueChange = { modelSearch = it },
-                    leadingIcon = { Icon(Icons.Default.Search, null) },
-                    placeholder = { Text(stringResource(R.string.provider_search_models)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(12.dp))
-                if (filteredModels.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(stringResource(R.string.provider_no_matching_models), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                    ) {
-                        items(filteredModels, key = { it.id }) { option ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        onModel(option.id)
-                                        status = null
-                                        modelSearch = ""
-                                        showModels = false
-                                    }
-                                    .padding(vertical = 14.dp, horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(option.displayName, modifier = Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        if (option.isFree) Text(stringResource(R.string.provider_free), color = Color(0xFF58C99C), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                    if (option.displayName != option.id) {
-                                        Text(option.id, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                                Box(
-                                    Modifier.size(20.dp).border(
-                                        if (model == option.id) 2.dp else 1.dp,
-                                        if (model == option.id) PocketOrange else MaterialTheme.colorScheme.outline,
-                                        CircleShape,
-                                    ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (model == option.id) Box(Modifier.size(9.dp).background(PocketOrange, CircleShape))
-                                }
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().imePadding(),
-        contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(13.dp),
-    ) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.provider_step_of, 3, 3), color = PocketOrange, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                Spacer(Modifier.weight(1f))
-                Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = CircleShape) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Key, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.provider_encrypted_locally), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-            Spacer(Modifier.height(16.dp))
-            Text(stringResource(providerTitleResource(provider)), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(5.dp))
-            Text(
-                when {
-                    agentKind == AgentKind.DEEPSEEK_HARNESS -> stringResource(R.string.provider_endpoint_deepseek)
-                    provider.protocol.name.startsWith("OPENAI") -> stringResource(R.string.provider_endpoint_translate)
-                    else -> stringResource(R.string.provider_endpoint_claude)
-                },
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        item {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    OutlinedTextField(
-                        baseUrl,
-                        { onBaseUrl(it); status = null; statusDetails = null; models = emptyList() },
-                        label = { Text(stringResource(R.string.provider_base_url)) },
-                        supportingText = {
-                            if (provider.fixedBaseUrl) Text(stringResource(R.string.provider_fixed_by, stringResource(providerTitleResource(provider))))
-                        },
-                        readOnly = provider.fixedBaseUrl,
-                        enabled = !provider.fixedBaseUrl,
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (agentKind == AgentKind.CLAUDE_CODE && provider == ProviderKind.CUSTOM) {
-                        CustomProviderHeadersField(customHeaders) {
-                            onCustomHeaders(it)
-                            status = null
-                            statusDetails = null
-                            models = emptyList()
-                        }
-                    }
-                    if (agentKind == AgentKind.DEEPSEEK_HARNESS && provider in DSH_PROTOCOL_PROVIDERS && !provider.fixedProtocol) {
-                        DshApiProtocolPicker(selected = dshApi, onSelected = { onDshApi(it); status = null })
-                    }
-                    OutlinedTextField(
-                        apiKey,
-                        { onApiKey(it); status = null; statusDetails = null },
-                        label = { Text(stringResource(R.string.provider_api_key)) },
-                        placeholder = { Text(stringResource(if (hasStoredSecret) R.string.provider_saved_key_placeholder else R.string.provider_enter_key)) },
-                        supportingText = {
-                            if (hasStoredSecret && apiKey.isBlank()) Text(stringResource(R.string.provider_saved_key_ready))
-                        },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        model,
-                        { onModel(it); status = null; statusDetails = null },
-                        label = { Text(stringResource(R.string.provider_model_name)) },
-                        supportingText = { Text(stringResource(R.string.provider_model_help)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        }
-        item {
-            OutlinedButton(
-                onClick = {
-                    if (models.isEmpty()) discoverModels() else showModels = true
-                },
-                enabled = baseUrl.isNotBlank() && hasKey && !isDiscovering && !isValidating,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) {
-                if (isDiscovering) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                }
-                Icon(if (models.isEmpty()) Icons.Default.Search else Icons.Default.KeyboardArrowDown, null, Modifier.size(19.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(if (models.isEmpty()) stringResource(R.string.provider_find_models) else stringResource(R.string.provider_available_models_count, models.size))
-            }
-        }
-        if (status != null) {
-            item {
-                Text(
-                    status.orEmpty(),
-                    color = if (statusOk) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
-                    fontSize = 13.sp,
-                )
-                statusDetails?.takeIf(String::isNotBlank)?.let { details ->
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        details,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                    )
-                }
-            }
-        }
-        item {
-            Button(
-                    onClick = {
-                        scope.launch {
-                            isValidating = true
-                            status = context.getString(R.string.provider_checking_settings)
-                            statusDetails = null
-                            statusOk = true
-                            when (val result = onValidate(models)) {
-                                is ConnectionValidation.Success -> {
-                                    status = result.message
-                                    statusOk = true
-                                    onSave()
-                                }
-                                is ConnectionValidation.Failure -> {
-                                    status = result.message
-                                    statusDetails = result.providerMessage
-                                    statusOk = false
-                                }
-                            }
-                            isValidating = false
-                        }
-                    },
-                    enabled = baseUrl.isNotBlank() && model.isNotBlank() && hasKey && !isDiscovering && !isValidating,
-                    modifier = Modifier.fillMaxWidth().height(54.dp),
-                ) {
-                    if (isValidating) {
-                        CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(7.dp))
-                    }
-                    Text(stringResource(if (isValidating) R.string.provider_checking else R.string.provider_continue))
-            }
-        }
-        item {
-            OnboardingSecondaryActions(onChangeAgent = onChangeAgent, onSkip = onSkip)
-        }
-    }
-}
-
-@Composable
-private fun ClaudeSubscriptionCredentialsStep(
-    token: String,
-    hasStoredToken: Boolean,
-    onToken: (String) -> Unit,
-    onSave: () -> Unit,
-    onChangeAgent: () -> Unit,
-    onSkip: (() -> Unit)? = null,
-) {
-    var tokenVisible by rememberSaveable { mutableStateOf(false) }
-    val hasToken = token.isNotBlank() || hasStoredToken
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().imePadding(),
-        contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.provider_step_of, 3, 3), color = PocketOrange, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                Spacer(Modifier.weight(1f))
-                Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = CircleShape) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Key, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.provider_encrypted_locally), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-            Spacer(Modifier.height(16.dp))
-            Text(stringResource(R.string.provider_title_claude), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                stringResource(R.string.provider_claude_connect_desc),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        item {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(stringResource(R.string.provider_claude_step_one), fontSize = 13.sp)
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(10.dp)) {
-                        Text(
-                            "claude setup-token",
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            fontFamily = FontFamily.Monospace,
-                            color = PocketOrange,
-                        )
-                    }
-                    Text(stringResource(R.string.provider_claude_step_two), fontSize = 13.sp)
-                    OutlinedTextField(
-                        value = token,
-                        onValueChange = onToken,
-                        label = { Text(stringResource(R.string.provider_claude_token)) },
-                        placeholder = { Text(stringResource(if (hasStoredToken) R.string.provider_saved_key_placeholder else R.string.provider_paste_token)) },
-                        supportingText = if (hasStoredToken && token.isBlank()) ({ Text(stringResource(R.string.provider_saved_token_ready)) }) else null,
-                        singleLine = true,
-                        visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        trailingIcon = {
-                            IconButton(onClick = { tokenVisible = !tokenVisible }) {
-                                Icon(if (tokenVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility, stringResource(R.string.provider_toggle_token_visibility))
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        }
-        item {
-            Button(
-                onClick = onSave,
-                enabled = hasToken,
-                modifier = Modifier.fillMaxWidth().height(54.dp),
-            ) {
-                Text(stringResource(R.string.provider_save_continue))
-            }
-        }
-        item {
-            OnboardingSecondaryActions(onChangeAgent = onChangeAgent, onSkip = onSkip)
         }
     }
 }
@@ -4201,17 +3218,7 @@ private fun ApiStatusChip(state: AppUiState, onSettings: () -> Unit, onPing: () 
         ApiPingStatus.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
     }
     val agentTitle = state.agentKind.localizedTitle()
-    val providerTitle = state.provider.kind.localizedTitle()
-    val providerLabel = when {
-        state.agentKind == AgentKind.ANTIGRAVITY ->
-            state.antigravityModel.ifBlank { agentTitle }
-        state.provider.model.isNotBlank() -> state.provider.model
-        state.provider.baseUrl.isNotBlank() -> {
-            runCatching { java.net.URI(state.provider.baseUrl).host ?: providerTitle }
-                .getOrDefault(providerTitle)
-        }
-        else -> providerTitle
-    }
+    val providerLabel = state.antigravityModel.ifBlank { agentTitle }
 
     Surface(
         shape = RoundedCornerShape(50),
@@ -4513,6 +3520,31 @@ private fun WorkspaceScreen(
     onCancelAndroidBuild: () -> Unit,
     onCleanAndroid: () -> Unit,
     onInstallAndroidTools: () -> Unit,
+    onOpenSkills: () -> Unit,
+    onOpenMcpServers: () -> Unit,
+    onOpenConfig: () -> Unit,
+    onSetAntigravityModel: (String) -> Unit,
+    onSetAntigravityEffort: (String) -> Unit,
+    onRefreshAntigravityModels: () -> Unit,
+    onSetAntigravityMode: (String) -> Unit,
+    onLogoutAntigravity: () -> Unit,
+    onForkChat: () -> Unit,
+    onRewindChat: (String, Boolean) -> Unit,
+    onOpenUsageSheet: () -> Unit,
+    onRefreshUsageSheet: () -> Unit,
+    onDismissUsageSheet: () -> Unit,
+    onOpenChangelogSheet: () -> Unit,
+    onRefreshChangelogSheet: () -> Unit,
+    onDismissChangelogSheet: () -> Unit,
+    onOpenInteractivePty: (String?) -> Unit,
+    onSendPtyBytes: (String, Boolean) -> Unit,
+    onInterruptPty: () -> Unit,
+    onCloseInteractivePty: () -> Unit,
+    onBuildMarkdownExport: () -> String,
+    onSaveMarkdownExport: () -> String?,
+    activeConversationId: String?,
+    discoverSlashSkills: () -> List<DiscoveredSlashSkill>,
+    configuredMcpCount: Int,
 ) {
     // Leaving while a terminal command runs asks whether to stop it or keep it running.
     var confirmLeaveTerminal by rememberSaveable { mutableStateOf(false) }
@@ -4654,6 +3686,69 @@ private fun WorkspaceScreen(
     var selectedTab by rememberSaveable { mutableStateOf(WorkspaceTab.CHAT) }
     var showChats by rememberSaveable { mutableStateOf(false) }
     var showAndroidBuild by rememberSaveable { mutableStateOf(false) }
+    var activeSlashModal by rememberSaveable { mutableStateOf<WorkspaceSlashModal?>(null) }
+    var slashAddDirInitial by rememberSaveable { mutableStateOf("") }
+    var slashSkills by remember(state.activeProject?.id) { mutableStateOf<List<DiscoveredSlashSkill>>(emptyList()) }
+    LaunchedEffect(state.activeProject?.id, state.workspaceFiles.size, state.isRunning) {
+        slashSkills = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            discoverSlashSkills()
+        }
+    }
+    fun dispatchPromptOrSlash(rawPrompt: String, chosenSkill: String?) {
+        val trimmed = rawPrompt.trim()
+        if (!trimmed.startsWith("/")) {
+            onSend(rawPrompt, chosenSkill)
+            return
+        }
+        when (val invocation = SlashCommandRegistry.parseInvocation(trimmed, slashSkills.map { it.name }.toSet())) {
+            is SlashInvocation.SendPrompt -> onSend(invocation.prompt, chosenSkill)
+            is SlashInvocation.ActivateSkill -> {
+                if (invocation.args.isBlank()) onSelectSkill(invocation.skillName)
+                else onSend(invocation.args, invocation.skillName)
+            }
+            is SlashInvocation.InteractivePty -> onOpenInteractivePty(invocation.initialCommand)
+            is SlashInvocation.NativeAction -> when (invocation.action) {
+                NativeSlashAction.HELP -> activeSlashModal = WorkspaceSlashModal.HELP
+                NativeSlashAction.USAGE -> onOpenUsageSheet()
+                NativeSlashAction.CHANGELOG -> onOpenChangelogSheet()
+                NativeSlashAction.MODEL -> {
+                    val arg = invocation.args.trim()
+                    val exact = state.antigravityModels.firstOrNull { it.equals(arg, ignoreCase = true) }
+                    if (arg.isNotBlank() && exact != null) onSetAntigravityModel(exact)
+                    else activeSlashModal = WorkspaceSlashModal.MODEL
+                }
+                NativeSlashAction.MODE -> {
+                    if (invocation.args.isNotBlank()) onSetAntigravityMode(invocation.args)
+                    else activeSlashModal = WorkspaceSlashModal.MODE
+                }
+                NativeSlashAction.MCP -> onOpenMcpServers()
+                NativeSlashAction.SKILLS -> onOpenSkills()
+                NativeSlashAction.CONFIG -> onOpenConfig()
+                NativeSlashAction.CLEAR -> {
+                    onCreateChat()
+                    selectedTab = WorkspaceTab.CHAT
+                }
+                NativeSlashAction.RESUME -> showChats = true
+                NativeSlashAction.FORK -> {
+                    onForkChat()
+                    selectedTab = WorkspaceTab.CHAT
+                }
+                NativeSlashAction.DIFF -> {
+                    onRefreshFiles()
+                    activeSlashModal = WorkspaceSlashModal.DIFF
+                }
+                NativeSlashAction.REWIND -> activeSlashModal = WorkspaceSlashModal.REWIND
+                NativeSlashAction.ADD_DIR -> {
+                    slashAddDirInitial = invocation.args
+                    activeSlashModal = WorkspaceSlashModal.ADD_DIR
+                }
+                NativeSlashAction.EXPORT -> activeSlashModal = WorkspaceSlashModal.EXPORT
+                NativeSlashAction.CONTEXT -> activeSlashModal = WorkspaceSlashModal.CONTEXT
+                NativeSlashAction.LOGOUT -> activeSlashModal = WorkspaceSlashModal.LOGOUT_CONFIRM
+            }
+            null -> onSend(rawPrompt, chosenSkill)
+        }
+    }
     val activeChat = state.projectChats.firstOrNull { it.id == state.activeChatId }
     val requestAndroidAction: (AndroidAction) -> Unit = { action ->
         val mayInstall = action in setOf(AndroidAction.INSTALL, AndroidAction.RUN, AndroidAction.BUILD_AND_RUN)
@@ -4735,6 +3830,126 @@ private fun WorkspaceScreen(
             },
         )
     }
+
+    if (state.antigravityPty.open) {
+        AntigravityInteractivePtyModal(
+            pty = state.antigravityPty,
+            projectSlug = state.activeProject?.slug.orEmpty(),
+            onSendBytes = onSendPtyBytes,
+            onInterrupt = onInterruptPty,
+            onRestart = onOpenInteractivePty,
+            onClose = onCloseInteractivePty,
+        )
+    }
+
+    state.antigravityUsageSheet?.let { usage ->
+        SlashUsageSheet(
+            title = "/usage — Antigravity Quotas",
+            sheetState = usage,
+            model = state.antigravityModel,
+            effort = state.antigravityEffort,
+            mode = state.antigravityMode,
+            onRefresh = onRefreshUsageSheet,
+            onOpenLiveTui = {
+                onDismissUsageSheet()
+                onOpenInteractivePty("/usage")
+            },
+            onDismiss = onDismissUsageSheet,
+        )
+    }
+
+    state.antigravityChangelogSheet?.let { changelog ->
+        SlashUsageSheet(
+            title = "/changelog — Release Notes",
+            sheetState = changelog,
+            model = state.antigravityModel,
+            effort = state.antigravityEffort,
+            mode = state.antigravityMode,
+            onRefresh = onRefreshChangelogSheet,
+            onOpenLiveTui = {
+                onDismissChangelogSheet()
+                onOpenInteractivePty("/changelog")
+            },
+            onDismiss = onDismissChangelogSheet,
+        )
+    }
+
+    when (activeSlashModal) {
+        WorkspaceSlashModal.HELP -> SlashHelpSheet(
+            skills = slashSkills,
+            onSelectCommand = { spec ->
+                activeSlashModal = null
+                dispatchPromptOrSlash(spec.command, null)
+            },
+            onSelectSkill = { skill ->
+                activeSlashModal = null
+                onSelectSkill(skill.name)
+            },
+            onDismiss = { activeSlashModal = null },
+        )
+        WorkspaceSlashModal.MODEL -> SlashModelPickerSheet(
+            state = state,
+            onSelectModel = onSetAntigravityModel,
+            onSelectEffort = onSetAntigravityEffort,
+            onRefreshModels = onRefreshAntigravityModels,
+            onDismiss = { activeSlashModal = null },
+        )
+        WorkspaceSlashModal.MODE -> SlashModePickerSheet(
+            currentMode = state.antigravityMode,
+            onSelectMode = onSetAntigravityMode,
+            onDismiss = { activeSlashModal = null },
+        )
+        WorkspaceSlashModal.DIFF -> SlashDiffSheet(
+            gitStatus = state.workspaceGitStatus,
+            pendingChanges = state.changes,
+            onReviewGitDiff = onReviewGitDiff,
+            onUndoAll = onUndoChanges,
+            onKeepAll = onKeepChanges,
+            onOpenLiveDiffTui = { onOpenInteractivePty("/diff") },
+            onDismiss = { activeSlashModal = null },
+        )
+        WorkspaceSlashModal.REWIND -> SlashRewindSheet(
+            messages = state.messages,
+            hasCheckpoint = state.changes.isNotEmpty(),
+            onRewindChat = onRewindChat,
+            onUndoCheckpointOnly = onUndoChanges,
+            onOpenLiveRewindTui = { onOpenInteractivePty("/rewind") },
+            onDismiss = { activeSlashModal = null },
+        )
+        WorkspaceSlashModal.ADD_DIR -> SlashAddDirSheet(
+            projectSlug = state.activeProject?.slug.orEmpty(),
+            initialPath = slashAddDirInitial,
+            onOpenFilesTab = { selectedTab = WorkspaceTab.FILES },
+            onSendAddDirPrompt = { cmd -> dispatchPromptOrSlash(cmd, null) },
+            onDismiss = { activeSlashModal = null },
+        )
+        WorkspaceSlashModal.EXPORT -> SlashExportSheet(
+            markdown = onBuildMarkdownExport(),
+            onSaveToWorkspace = { onSaveMarkdownExport() },
+            onShareMarkdown = { md ->
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, md)
+                }
+                context.startActivity(Intent.createChooser(shareIntent, "Share transcript"))
+            },
+            onDismiss = { activeSlashModal = null },
+        )
+        WorkspaceSlashModal.CONTEXT -> SlashContextSheet(
+            state = state,
+            conversationId = activeConversationId,
+            skillCount = slashSkills.size,
+            mcpCount = configuredMcpCount,
+            onRunCompact = { dispatchPromptOrSlash("/compact", null) },
+            onRunClear = { dispatchPromptOrSlash("/clear", null) },
+            onDismiss = { activeSlashModal = null },
+        )
+        WorkspaceSlashModal.LOGOUT_CONFIRM -> SlashLogoutConfirmDialog(
+            onConfirm = onLogoutAntigravity,
+            onDismiss = { activeSlashModal = null },
+        )
+        WorkspaceSlashModal.USAGE, WorkspaceSlashModal.CHANGELOG, null -> Unit
+    }
     state.pendingTerminalCommand?.let { command ->
         AlertDialog(
             onDismissRequest = onTerminalCancel,
@@ -4776,7 +3991,7 @@ private fun WorkspaceScreen(
                         )
                         // Agent first so it always stays visible; a long chat title is cut with "…".
                         Text(
-                            "${if (state.agentKind == AgentKind.ANTIGRAVITY) state.agentKind.localizedTitle() else state.provider.kind.localizedTitle()} · ${activeChat?.localizedTitle() ?: stringResource(R.string.tab_chat)}",
+                            "${state.agentKind.localizedTitle()} · ${activeChat?.localizedTitle() ?: stringResource(R.string.tab_chat)}",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -4830,7 +4045,7 @@ private fun WorkspaceScreen(
                     state.pendingApproval,
                     state.liveProcess,
                     state.isRunning,
-                    onSend,
+                    ::dispatchPromptOrSlash,
                     onStop,
                     onApproval,
                     listState = chatListState,
@@ -4843,6 +4058,10 @@ private fun WorkspaceScreen(
                     skillProjectId = state.activeProject?.id,
                     onSelectSkill = onSelectSkill,
                     onClearSkill = onClearSkill,
+                    slashSkills = slashSkills,
+                    antigravityMode = state.antigravityMode,
+                    onOpenModePicker = { activeSlashModal = WorkspaceSlashModal.MODE },
+                    onOpenHelp = { activeSlashModal = WorkspaceSlashModal.HELP },
                     onAttach = {
                         attachmentLauncher.launch(arrayOf("image/*", "text/*", "application/json", "application/xml"))
                     },
@@ -6401,6 +5620,10 @@ private fun ChatTab(
     skillProjectId: String? = null,
     onSelectSkill: (String) -> Unit = {},
     onClearSkill: () -> Unit = {},
+    slashSkills: List<DiscoveredSlashSkill> = emptyList(),
+    antigravityMode: String = "default",
+    onOpenModePicker: () -> Unit = {},
+    onOpenHelp: () -> Unit = {},
     queuedFollowUps: List<QueuedFollowUp> = emptyList(),
     onSteerFollowUp: (String) -> Unit = {},
     onRemoveFollowUp: (String) -> Unit = {},
@@ -6561,23 +5784,57 @@ private fun ChatTab(
                     }
                 }
 
-                selectedSkill?.let { name ->
-                    val title = com.jarves.mh.runtime.featuredSkills.firstOrNull { it.name == name }?.title ?: name
-                    androidx.compose.material3.InputChip(
-                        selected = true,
-                        onClick = onClearSkill,
-                        label = { Text(title, maxLines = 1) },
-                        trailingIcon = {
-                            Icon(Icons.Default.Close, stringResource(R.string.skills_remove_draft), Modifier.size(16.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (antigravityMode != "default") {
+                        androidx.compose.material3.AssistChip(
+                            onClick = onOpenModePicker,
+                            label = {
+                                Text(
+                                    "Mode: $antigravityMode",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                )
+                            },
+                        )
+                    }
+                    selectedSkill?.let { name ->
+                        val title = com.jarves.mh.runtime.featuredSkills.firstOrNull { it.name == name }?.title ?: name
+                        androidx.compose.material3.InputChip(
+                            selected = true,
+                            onClick = onClearSkill,
+                            label = { Text(title, maxLines = 1) },
+                            trailingIcon = {
+                                Icon(Icons.Default.Close, stringResource(R.string.skills_remove_draft), Modifier.size(16.dp))
+                            },
+                        )
+                    }
+                }
+                val slashQuery = SlashCommandRegistry.paletteQuery(prompt)
+                if (slashQuery != null) {
+                    SlashCommandPalette(
+                        query = slashQuery,
+                        skills = slashSkills,
+                        onPickCommand = { spec, executeNow ->
+                            if (executeNow || spec.autoExecuteOnTap) {
+                                prompt = ""
+                                onSend(spec.command, selectedSkill)
+                                onClearSkill()
+                            } else {
+                                prompt = "${spec.command} "
+                            }
+                        },
+                        onPickSkill = { skill ->
+                            onSelectSkill(skill.name)
+                            prompt = ""
+                        },
+                        onOpenAllHelp = {
+                            prompt = ""
+                            onOpenHelp()
                         },
                     )
-                }
-                val skillQuery = skillProjectId?.let { slashSkillQuery(prompt) }
-                if (skillQuery != null) {
-                    ChatSkillPicker(skillProjectId, skillQuery, onChoose = { skill ->
-                        onSelectSkill(skill)
-                        prompt = ""
-                    })
                     Spacer(Modifier.height(8.dp))
                 }
 
@@ -6624,6 +5881,25 @@ private fun ChatTab(
                                     onClick = { attachMenuOpen = false; onAttach() },
                                 )
                             }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                when {
+                                    prompt == "/" -> prompt = ""
+                                    prompt.isEmpty() -> prompt = "/"
+                                    else -> onOpenHelp()
+                                }
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Text(
+                                "/",
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                                color = if (prompt.startsWith("/")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
 
                         BasicTextField(

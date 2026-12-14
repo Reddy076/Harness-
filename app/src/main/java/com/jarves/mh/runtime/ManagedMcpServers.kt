@@ -16,7 +16,6 @@ internal data class ManagedMcpServer(
     val config: JSONObject,
     val agents: Set<AgentKind>,
     val enabled: Boolean = true,
-    val allowClaudeTools: Boolean = true,
 )
 
 internal enum class McpTransport { HTTP, STDIO }
@@ -140,7 +139,7 @@ internal fun migrateLegacyMcpServers(legacy: String, saved: List<ManagedMcpServe
         val config = entries.getJSONObject(name)
         val disabled = config.optBoolean("disabled")
         config.remove("disabled")
-        ManagedMcpServer(name, config, setOf(AgentKind.CLAUDE_CODE), enabled = !disabled, allowClaudeTools = false)
+        ManagedMcpServer(name, config, setOf(AgentKind.ANTIGRAVITY), enabled = !disabled)
     }.toList()
     return saved + migrated
 }
@@ -148,7 +147,7 @@ internal fun migrateLegacyMcpServers(legacy: String, saved: List<ManagedMcpServe
 internal fun encodeMcpServers(servers: List<ManagedMcpServer>): String = JSONArray(servers.map {
     JSONObject().put("name", it.name).put("config", it.config)
         .put("agents", JSONArray(it.agents.map(AgentKind::stableId)))
-        .put("enabled", it.enabled).put("allowClaudeTools", it.allowClaudeTools)
+        .put("enabled", it.enabled)
 }).toString()
 
 internal fun decodeMcpServers(json: String): List<ManagedMcpServer> {
@@ -157,48 +156,29 @@ internal fun decodeMcpServers(json: String): List<ManagedMcpServer> {
         val item = items.getJSONObject(index)
         val agents = item.getJSONArray("agents")
         val ids = (0 until agents.length()).map { agents.getString(it) }
+        val parsedAgents = AgentKind.entries.filter { it.stableId in ids }.toSet()
         ManagedMcpServer(
-            item.getString("name"), item.getJSONObject("config"),
-            AgentKind.entries.filter { it.stableId in ids }.toSet(),
-            item.getBoolean("enabled"), item.optBoolean("allowClaudeTools"),
+            item.getString("name"),
+            item.getJSONObject("config"),
+            parsedAgents.ifEmpty { setOf(AgentKind.ANTIGRAVITY) },
+            item.getBoolean("enabled"),
         )
     }
 }
 
 internal fun nativeMcpConfig(kind: AgentKind, config: JSONObject): JSONObject? {
     val result = JSONObject(config.toString())
-    val transport = mcpTransport(config)
-    if (transport == null) return result.takeIf { kind == AgentKind.CLAUDE_CODE }
-    if (kind == AgentKind.DEEPSEEK_HARNESS) {
-        val settings = JSONObject().put("transport", if (transport == McpTransport.HTTP) "streamable-http" else "stdio")
-        val fields = if (transport == McpTransport.HTTP) listOf("url", "headers") else listOf("command", "args", "env", "cwd")
-        for (field in fields) {
-            val value = if (field == "url") result.optString("url").ifBlank { result.optString("serverUrl") } else result.opt(field)
-            if (value != null) settings.put(field, value)
-        }
-        return settings
-    }
+    val transport = mcpTransport(config) ?: return null
     if (transport == McpTransport.HTTP) {
         val endpoint = result.optString("url").ifBlank { result.optString("serverUrl") }
         result.remove("url")
         result.remove("serverUrl")
         result.remove("type")
-        if (kind == AgentKind.CLAUDE_CODE) result.put("type", "http").put("url", endpoint)
-        else result.put("serverUrl", endpoint)
-    } else if (kind == AgentKind.CLAUDE_CODE) {
-        result.put("type", "stdio")
+        result.put("serverUrl", endpoint)
     } else {
         result.remove("type")
     }
     return result
-}
-
-internal fun deepSeekMcpOverlay(servers: Map<String, JSONObject>): String {
-    val entries = servers.map { (name, config) ->
-        JSONObject().put("id", "mh-mcp-$name").put("name", "@deepseek-ai/dsh-mcp-client")
-            .put("config", JSONObject(config.toString()).put("serverName", name))
-    }
-    return JSONArray().put(JSONObject().put("insert", JSONArray(entries))).toString(2)
 }
 
 /**
